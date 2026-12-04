@@ -38,13 +38,16 @@ def check(name, cond, detail=""):
 
 
 class _Storage:
-    """替代真实 Storage：只在内存里记值，不落盘。"""
+    """替代真实 Storage：只在内存里记值，不落盘（接口与 Storage 一致）。"""
 
     def __init__(self, settings):
-        self.settings = settings
+        self._settings = settings
 
     def set_setting(self, key, value):
-        self.settings[key] = value
+        self._settings[key] = value
+
+    def settings(self):
+        return self._settings
 
     def save(self):
         pass
@@ -249,6 +252,36 @@ def test_main_window(app, root):
     root.update()
 
 
+def test_app_lyric_disk(app, root):
+    """真 App + 真 Storage：桌面模式几何必须写进 library.json（用户反馈的回归）。"""
+    print("[7] 真实 App：桌面模式几何真落盘")
+    from novelreader.storage import Storage
+
+    app.settings["remember_windows"] = True
+    app.storage.set_setting("remember_windows", True)
+    app._toggle_lyric()          # 走按钮同一条路径
+    root.update()
+    lyr = getattr(app, "_lyric", None)
+    check("桌面模式窗口已创建", lyr is not None and lyr.win.winfo_exists())
+    if lyr is not None:
+        lyr.win.geometry("1050x240+380+470")
+        root.update()
+        lyr._save_all()
+        check("写入 storage 的是真几何",
+              app.storage.get_setting("lyric_geometry") == "1050x240+380+470",
+              f"实际 {app.storage.get_setting('lyric_geometry')!r}")
+        check("App 设置副本同步",
+              app.settings.get("lyric_geometry") == "1050x240+380+470",
+              f"实际 {app.settings.get('lyric_geometry')!r}")
+        app.storage.save()
+        st = Storage(os.path.join(TMP, "library.json"))
+        check("重新读盘后 lyric_geometry 还在",
+              st.get_setting("lyric_geometry") == "1050x240+380+470",
+              f"实际 {st.get_setting('lyric_geometry')!r}")
+        app._toggle_lyric()      # 关闭
+        root.update()
+
+
 def test_tray_and_i18n(app, root):
     print("[5] 托盘菜单项与五语言文案")
     from novelreader import i18n
@@ -309,7 +342,7 @@ def test_tray_and_i18n(app, root):
         pass
     root.update()
 
-    keys = ["恢复默认窗口位置", "记住窗口大小", "窗口已恢复默认位置"]
+    keys = ["恢复默认窗口位置", "记住窗口", "窗口已恢复默认位置"]
     old = i18n._LANG
     try:
         for lang in ("zh_cn", "zh_tw", "en", "ja", "ko"):
@@ -324,6 +357,53 @@ def test_tray_and_i18n(app, root):
               i18n.T("恢复默认窗口位置"))
     finally:
         i18n.set_lang(old)
+
+
+def test_defaults_and_disk(root):
+    """默认值 + 真正落盘（app.settings 只是 storage.settings() 的副本，这层最容易漏）。"""
+    print("[6] 默认关闭 + 真落盘")
+    from novelreader.storage import DEFAULT_SETTINGS, Storage
+
+    check("remember_windows 默认关", DEFAULT_SETTINGS.get("remember_windows") is False,
+          f"实际 {DEFAULT_SETTINGS.get('remember_windows')!r}")
+    check("window_zoomed 默认关", DEFAULT_SETTINGS.get("window_zoomed") is False)
+
+    path = os.path.join(TMP, "lib_disk.json")
+    if os.path.exists(path):
+        os.remove(path)
+    st = Storage(path)
+    # 复刻 gui.py 的做法：应用层拿的是副本
+    settings_copy = dict(st.settings())
+    settings_copy["remember_windows"] = True
+    st.set_setting("remember_windows", True)
+    host = _Host(root, settings_copy)
+    host.storage = st
+
+    w = LyricWindow(root, host)
+    root.update()
+    w.win.geometry("1150x280+520+430")
+    root.update()
+    w._save_all()
+    w.close()
+    root.update()
+
+    check("内存副本里有几何", winpos.parse(settings_copy.get("lyric_geometry", "")) is not None,
+          f"实际 {settings_copy.get('lyric_geometry')!r}")
+    st2 = Storage(path)
+    check("重新读盘后 geometry 还在",
+          st2.get_setting("lyric_geometry") == "1150x280+520+430",
+          f"实际 {st2.get_setting('lyric_geometry')!r}")
+
+    # 重建窗口（用读盘的设置）应还原到同一位置
+    settings2 = dict(st2.settings())
+    host2 = _Host(root, settings2)
+    host2.storage = st2
+    w2 = LyricWindow(root, host2)
+    root.update()
+    check("重启后桌面模式回到上次位置", w2.win.geometry() == "1150x280+520+430",
+          f"实际 {w2.win.geometry()!r}")
+    w2.close()
+    root.update()
 
 
 def main():
@@ -341,6 +421,7 @@ def main():
     root.update()
     try:
         test_lyric_memory(root)
+        test_defaults_and_disk(root)
     finally:
         try:
             root.destroy()
@@ -361,6 +442,7 @@ def main():
     try:
         test_main_window(app, root2)
         test_tray_and_i18n(app, root2)
+        test_app_lyric_disk(app, root2)
     finally:
         try:
             app.storage.save()

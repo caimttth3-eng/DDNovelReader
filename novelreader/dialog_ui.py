@@ -90,8 +90,8 @@ class DialogMixin:
              _T("开") if self.settings.get("word_highlight", True) else _T("关"),
              self._toggle_word_highlight),
             # 窗口记忆：主窗口与桌面模式的尺寸/位置（点一下即切换开/关）
-            ("window", _T("记住窗口大小"),
-             _T("开") if self.settings.get("remember_windows", True) else _T("关"),
+            ("window", _T("记住窗口"),
+             _T("开") if self.settings.get("remember_windows", False) else _T("关"),
              self._toggle_remember_windows),
             ("keyboard", _T("快捷键说明"), _T("Ctrl/±"), self._show_shortcuts_dialog),
             ("changelog", _T("更新记录"), _T("版本历史"), self._show_changelog_dialog),
@@ -154,13 +154,13 @@ class DialogMixin:
             "<Button-1>", lambda _e: self._close_settings_panel(), add="+")
 
     def _toggle_remember_windows(self):
-        """设置面板：记住窗口大小 开 / 关（主窗口 + 桌面模式同时生效）。
+        """设置面板：记住窗口 开 / 关（主窗口 + 桌面模式同时生效）。
 
         开启时立刻把当前主窗口尺寸记下来，下次启动直接还原；
         关闭时清掉「已最大化」标记，下次启动主窗口回到 1280×720 居中、
         桌面模式回到默认 1000×200，不在旧尺寸上继续沿用。
         """
-        new = not bool(self.settings.get("remember_windows", True))
+        new = not bool(self.settings.get("remember_windows", False))
         self.settings["remember_windows"] = new
         try:
             self.storage.set_setting("remember_windows", new)

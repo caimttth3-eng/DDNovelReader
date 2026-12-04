@@ -248,11 +248,11 @@ class NovelReaderBase:
         except Exception:
             return "1280x720+0+0"
     def _remember_enabled(self):
-        """「记住窗口大小」是否开启（默认开）。"""
+        """「记住窗口」是否开启（默认关）。"""
         try:
-            return bool(self.settings.get("remember_windows", True))
+            return bool(self.settings.get("remember_windows", False))
         except Exception:
-            return True
+            return False
     def _startup_geometry(self):
         """启动时的主窗口几何：开了窗口记忆就还原上次的，否则固定 1280×720 居中。
 
@@ -664,7 +664,7 @@ class NovelReaderBase:
             pass
     def _build_ui(self):
         self.root.title(f"{_T('多多朗读')} v{__version__}")
-        # 开了「记住窗口大小」就还原上次的尺寸/位置，否则固定 1280x720 居中
+        # 开了「记住窗口」就还原上次的尺寸/位置，否则固定 1280x720 居中
         self.root.geometry(self._startup_geometry())
         if self._remember_enabled() and bool(self.settings.get("window_zoomed", False)):
             try:

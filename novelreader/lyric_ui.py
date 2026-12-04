@@ -175,7 +175,7 @@ class LyricWindow:
     # ---------------- 尺寸记忆 ----------------
     def _remember_enabled(self):
         try:
-            return bool(self.settings.get("remember_windows", True))
+            return bool(self.settings.get("remember_windows", False))
         except Exception:
             return True
 
@@ -186,10 +186,10 @@ class LyricWindow:
             geo = _fit_geometry(self.settings.get("lyric_geometry", ""), MIN_W, MIN_H,
                                 self.win.winfo_screenwidth(), self.win.winfo_screenheight(), "")
         geo = geo or DEF_GEO
-        # 把矫正后的值写回内存（下次 _save_all 落盘），坏值不会一直留在设置里
+        # 把矫正后的值写回设置（内存 + 落盘），坏值不会一直留在设置里
         if self._remember_enabled():
             try:
-                self.settings["lyric_geometry"] = geo
+                self._persist({"lyric_geometry": geo})
             except Exception:
                 pass
         try:
@@ -206,8 +206,7 @@ class LyricWindow:
             pass
         try:
             self._normal_geo = DEF_GEO
-            self.settings["lyric_geometry"] = DEF_GEO
-            self.storage.save()
+            self._persist({"lyric_geometry": DEF_GEO})
         except Exception:
             pass
 
@@ -724,21 +723,46 @@ class LyricWindow:
         self._safe(lambda: self.host._flash_status(_T("已收藏当前句")))
 
     # ---------------- 设置持久化 ----------------
+    def _persist(self, values):
+        """写进内存设置 **和** Storage 的真实设置字典。
+
+        注意：`app.settings` 是 `storage.settings()` 的 **副本**（gui.py: `dict(...)`），
+        只改副本再 `storage.save()` 存下去的还是老数据——桌面模式的尺寸以前就是这么丢的。
+        """
+        live = None
+        try:
+            fn = getattr(self.storage, "settings", None)
+            live = fn() if callable(fn) else None
+        except Exception:
+            live = None
+        for k, v in values.items():
+            try:
+                self.settings[k] = v
+            except Exception:
+                pass
+            if isinstance(live, dict):
+                live[k] = v
+        try:
+            self.storage.save()
+        except Exception:
+            pass
+
     def _save_all(self):
         try:
+            vals = {}
             # 只在值可信时写几何：窗口刚创建还没映射时 geometry() 是 "1x1+x+y"，
             # 存进去下次就会还原成 1 像素；全屏时也不要把整个屏幕尺寸存成常态尺寸。
             if self._remember_enabled() and not self._fullscreen:
                 geo = _fit_geometry(self.win.geometry(), MIN_W, MIN_H,
                                     self.win.winfo_screenwidth(), self.win.winfo_screenheight(), "")
                 if geo:
-                    self.settings["lyric_geometry"] = geo
-            self.settings["lyric_font_size"] = self._font_size
-            self.settings["lyric_on_top"] = bool(self._on_top)
-            self.settings["lyric_locked"] = bool(self._locked)
-            self.settings["lyric_transparent"] = bool(self._transparent)
-            self.settings["lyric_invert"] = bool(self._invert)
-            self.storage.save()
+                    vals["lyric_geometry"] = geo
+            vals["lyric_font_size"] = self._font_size
+            vals["lyric_on_top"] = bool(self._on_top)
+            vals["lyric_locked"] = bool(self._locked)
+            vals["lyric_transparent"] = bool(self._transparent)
+            vals["lyric_invert"] = bool(self._invert)
+            self._persist(vals)
         except Exception:
             pass
 
