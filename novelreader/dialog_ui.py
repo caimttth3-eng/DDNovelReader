@@ -73,7 +73,7 @@ class DialogMixin:
             _base = getattr(sys, "_MEIPASS", os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
             return os.path.join(_base, "assets", "icons", name + ".png")
 
-        for _n in ("cache", "engine", "sync", "stats", "keyboard", "changelog", "about"):
+        for _n in ("cache", "engine", "sync", "stats", "word", "window", "keyboard", "changelog", "about"):
             if _n not in self._settings_icons:
                 try:
                     self._settings_icons[_n] = tk.PhotoImage(file=_icon_path(_n))
@@ -89,6 +89,10 @@ class DialogMixin:
             ("word", _T("逐词高亮"),
              _T("开") if self.settings.get("word_highlight", True) else _T("关"),
              self._toggle_word_highlight),
+            # 窗口记忆：主窗口与桌面模式的尺寸/位置（点一下即切换开/关）
+            ("window", _T("记住窗口大小"),
+             _T("开") if self.settings.get("remember_windows", True) else _T("关"),
+             self._toggle_remember_windows),
             ("keyboard", _T("快捷键说明"), _T("Ctrl/±"), self._show_shortcuts_dialog),
             ("changelog", _T("更新记录"), _T("版本历史"), self._show_changelog_dialog),
             ("about", _T("关于"), _T("版本/作者"), self._show_about),
@@ -148,6 +152,33 @@ class DialogMixin:
         self._settings_panel = panel
         self._settings_panel_close_id = self.root.bind(
             "<Button-1>", lambda _e: self._close_settings_panel(), add="+")
+
+    def _toggle_remember_windows(self):
+        """设置面板：记住窗口大小 开 / 关（主窗口 + 桌面模式同时生效）。
+
+        开启时立刻把当前主窗口尺寸记下来，下次启动直接还原；
+        关闭时清掉「已最大化」标记，下次启动主窗口回到 1280×720 居中、
+        桌面模式回到默认 1000×200，不在旧尺寸上继续沿用。
+        """
+        new = not bool(self.settings.get("remember_windows", True))
+        self.settings["remember_windows"] = new
+        try:
+            self.storage.set_setting("remember_windows", new)
+        except Exception:
+            pass
+        if new:
+            try:
+                self._remember_main_geometry()
+            except Exception:
+                pass
+            self._flash_status(_T("已开启窗口记忆：下次启动还原主窗口与桌面模式的大小和位置"))
+        else:
+            try:
+                self.settings["window_zoomed"] = False
+                self.storage.set_setting("window_zoomed", False)
+            except Exception:
+                pass
+            self._flash_status(_T("已关闭窗口记忆：主窗口每次回到 1280×720 居中"))
 
     def _close_settings_panel(self):
         """收起设置列表面板，并解除主窗口的点击监听。"""

@@ -14,6 +14,7 @@ from tkinter import ttk
 from PIL import Image, ImageOps, ImageTk
 from .i18n import T as _T
 from .icons_base64 import ICONS
+from .winpos import fit as _fit_geometry
 
 MIN_W, MIN_H = 1000, 200
 EDGE = 7  # 边缘拉伸热区宽度
@@ -162,11 +163,7 @@ class LyricWindow:
         self._btn_refs = {}
 
         self._build()
-        geo = self.settings.get("lyric_geometry", "")
-        try:
-            self.win.geometry(geo if geo else DEF_GEO)
-        except Exception:
-            self.win.geometry(DEF_GEO)
+        self._restore_geometry()
         self.win.attributes("-topmost", self._on_top)
         self.win.deiconify()
         self._apply_bg_mode()
@@ -174,6 +171,45 @@ class LyricWindow:
         self._refresh_mute_icon()
         self._apply_lock_state()
         self._save_all()
+
+    # ---------------- 尺寸记忆 ----------------
+    def _remember_enabled(self):
+        try:
+            return bool(self.settings.get("remember_windows", True))
+        except Exception:
+            return True
+
+    def _restore_geometry(self):
+        """还原上次的尺寸/位置；关闭窗口记忆或存值不可信时用默认值。"""
+        geo = ""
+        if self._remember_enabled():
+            geo = _fit_geometry(self.settings.get("lyric_geometry", ""), MIN_W, MIN_H,
+                                self.win.winfo_screenwidth(), self.win.winfo_screenheight(), "")
+        geo = geo or DEF_GEO
+        # 把矫正后的值写回内存（下次 _save_all 落盘），坏值不会一直留在设置里
+        if self._remember_enabled():
+            try:
+                self.settings["lyric_geometry"] = geo
+            except Exception:
+                pass
+        try:
+            self.win.geometry(geo)
+        except Exception:
+            self.win.geometry(DEF_GEO)
+
+    def reset_geometry(self):
+        """桌面模式窗口回到默认位置与默认大小（托盘「恢复默认位置」入口）。"""
+        try:
+            self.win.geometry(DEF_GEO)
+            self.win.update_idletasks()
+        except Exception:
+            pass
+        try:
+            self._normal_geo = DEF_GEO
+            self.settings["lyric_geometry"] = DEF_GEO
+            self.storage.save()
+        except Exception:
+            pass
 
     # ---------------- 布局 ----------------
     def _build(self):
@@ -690,7 +726,13 @@ class LyricWindow:
     # ---------------- 设置持久化 ----------------
     def _save_all(self):
         try:
-            self.settings["lyric_geometry"] = self.win.geometry()
+            # 只在值可信时写几何：窗口刚创建还没映射时 geometry() 是 "1x1+x+y"，
+            # 存进去下次就会还原成 1 像素；全屏时也不要把整个屏幕尺寸存成常态尺寸。
+            if self._remember_enabled() and not self._fullscreen:
+                geo = _fit_geometry(self.win.geometry(), MIN_W, MIN_H,
+                                    self.win.winfo_screenwidth(), self.win.winfo_screenheight(), "")
+                if geo:
+                    self.settings["lyric_geometry"] = geo
             self.settings["lyric_font_size"] = self._font_size
             self.settings["lyric_on_top"] = bool(self._on_top)
             self.settings["lyric_locked"] = bool(self._locked)

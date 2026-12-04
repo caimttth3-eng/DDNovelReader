@@ -238,7 +238,7 @@ class NovelReaderBase:
                 return p
         return None
     def _default_geometry(self):
-        """默认窗口 1280x720 并居中显示（每次启动固定）。"""
+        """默认窗口 1280x720 并居中显示。"""
         try:
             w, h = 1280, 720
             sw, sh = self.root.winfo_screenwidth(), self.root.winfo_screenheight()
@@ -247,6 +247,92 @@ class NovelReaderBase:
             return f"{w}x{h}+{x}+{y}"
         except Exception:
             return "1280x720+0+0"
+    def _remember_enabled(self):
+        """「记住窗口大小」是否开启（默认开）。"""
+        try:
+            return bool(self.settings.get("remember_windows", True))
+        except Exception:
+            return True
+    def _startup_geometry(self):
+        """启动时的主窗口几何：开了窗口记忆就还原上次的，否则固定 1280×720 居中。
+
+        存下来的值可能是未映射窗口时的 1x1、也可能是换显示器后落在屏幕外的坐标，
+        统一经 winpos.fit 校验；不可信或没存过就回落到默认居中。
+        """
+        if not self._remember_enabled():
+            return self._default_geometry()
+        try:
+            from .winpos import fit as _fit_geo
+            geo = _fit_geo(self.settings.get("window_geometry", ""), 800, 500,
+                           self.root.winfo_screenwidth(), self.root.winfo_screenheight(), "")
+        except Exception:
+            geo = ""
+        return geo or self._default_geometry()
+    def _remember_main_geometry(self):
+        """把主窗口当前的尺寸/位置写回设置（最大化时只记「已最大化」，保留还原尺寸）。"""
+        try:
+            if not self._remember_enabled():
+                return
+            zoomed = False
+            try:
+                zoomed = self.root.state() == "zoomed"
+            except Exception:
+                zoomed = False
+            if not zoomed:
+                from .winpos import fit as _fit_geo
+                self.root.update_idletasks()
+                geo = _fit_geo(self.root.geometry(), 800, 500,
+                               self.root.winfo_screenwidth(), self.root.winfo_screenheight(), "")
+                if geo:
+                    self.settings["window_geometry"] = geo
+                    self.storage.set_setting("window_geometry", geo)
+            self.settings["window_zoomed"] = bool(zoomed)
+            self.storage.set_setting("window_zoomed", bool(zoomed))
+        except Exception:
+            pass
+    def restore_default_windows(self):
+        """主窗口回到 1280×720 居中，并让桌面模式窗口回到默认位置（托盘菜单入口）。"""
+        try:
+            self.root.deiconify()
+        except Exception:
+            pass
+        try:
+            if getattr(self, "_fullscreen", False):
+                self._exit_fullscreen()
+        except Exception:
+            pass
+        try:
+            self.root.state("normal")
+        except Exception:
+            pass
+        geo = self._default_geometry()
+        try:
+            self.root.geometry(geo)
+            self.root.update_idletasks()
+        except Exception:
+            pass
+        try:
+            self.settings["window_zoomed"] = False
+            self.storage.set_setting("window_zoomed", False)
+            if self._remember_enabled():
+                self.settings["window_geometry"] = geo
+                self.storage.set_setting("window_geometry", geo)
+        except Exception:
+            pass
+        try:
+            lyr = getattr(self, "_lyric", None)
+            if lyr is not None and lyr.win.winfo_exists():
+                lyr.reset_geometry()
+        except Exception:
+            pass
+        try:
+            self.restore_window()
+        except Exception:
+            pass
+        try:
+            self._flash_status(_T("窗口已恢复默认位置"))
+        except Exception:
+            pass
     def _effective_tts_cache_root(self):
         """当前生效的整本语音缓存根目录（优先自定义，空则默认）。
 
@@ -578,8 +664,16 @@ class NovelReaderBase:
             pass
     def _build_ui(self):
         self.root.title(f"{_T('多多朗读')} v{__version__}")
-        # 每次启动固定 1280x720 并居中
-        self.root.geometry(self._default_geometry())
+        # 开了「记住窗口大小」就还原上次的尺寸/位置，否则固定 1280x720 居中
+        self.root.geometry(self._startup_geometry())
+        if self._remember_enabled() and bool(self.settings.get("window_zoomed", False)):
+            try:
+                if sys.platform.startswith("win"):
+                    self.root.state("zoomed")
+                else:
+                    self.root.attributes("-zoomed", True)
+            except Exception:
+                pass
         icon = self._icon_path()
         if icon:
             try:
@@ -1181,7 +1275,7 @@ class NovelReaderBase:
         except Exception:
             pass
         try:
-            self.storage.set_setting("window_geometry", self.root.geometry())
+            self._remember_main_geometry()
         except Exception:
             pass
         # 卸载多媒体键子类化，避免窗口销毁后残留回调

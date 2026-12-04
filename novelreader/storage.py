@@ -179,6 +179,8 @@ DEFAULT_SETTINGS = {
     "tts_rate": 200,
     "tts_voice": "",
     "window_geometry": "",
+    "window_zoomed": False,    # 上次退出时主窗口是否最大化（开了窗口记忆才用）
+    "remember_windows": True,  # 记住主窗口与桌面模式的尺寸/位置（设置面板可关）
     "paragraph_mode": 1,       # 压缩空行：1 不压缩 / 2 合并为一行 / 3 清理所有行
     "page_mode": "scroll",     # 翻页：scroll 滚动 / page 翻页无动画 / slide 滑动 / cover 覆盖
     "page_tap_turn": True,     # 分页模式下点击屏幕左/右 1/3 翻页

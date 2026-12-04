@@ -82,6 +82,14 @@ class TrayIcon:
                 self._hidden = True
                 self.root.withdraw()
                 self._start_tray()
+                if self._icon is None:
+                    # 托盘建不起来（权限/后端缺失）：不能把窗口藏了又找不回
+                    self._hidden = False
+                    self.root.deiconify()
+                    try:
+                        self.root.state("normal")
+                    except Exception:
+                        pass
         except Exception:
             pass
         try:
@@ -133,14 +141,41 @@ class TrayIcon:
             menu = pystray.Menu(
                 pystray.MenuItem(_T("显示主窗口"), self._show, default=True),
                 pystray.MenuItem(_T("打开歌词字幕"), self._open_lyric),
+                pystray.MenuItem(_T("恢复默认窗口位置"), self._reset_windows),
                 pystray.MenuItem(_T("退出"), self._quit),
             )
             self._icon = pystray.Icon("DDNovelReader", img, "多多朗读", menu)
             self._thread = threading.Thread(target=self._icon.run, daemon=True)
             self._thread.start()
+            try:
+                self.root.after(900, self._check_tray_alive)
+            except Exception:
+                pass
         except Exception:
             self._icon = None
             self._thread = None
+
+    def _check_tray_alive(self):
+        """图标线程没起来（后端缺 / 权限被拒）时把主窗口放回来。
+
+        pystray 的异常发生在自己线程里，`_start_tray` 的 try/except 抓不到；
+        只有图标 run() 成功后 `icon.visible` 才是 True。没有它就不能把窗口藏着。
+        """
+        try:
+            if self._quitting or self._icon is None:
+                return
+            if bool(getattr(self._icon, "visible", False)):
+                return
+            self._stop_tray()
+            if self._hidden:
+                self._hidden = False
+                try:
+                    self.root.deiconify()
+                    self.root.state("normal")
+                except Exception:
+                    pass
+        except Exception:
+            pass
 
     def _stop_tray(self):
         try:
@@ -164,6 +199,13 @@ class TrayIcon:
             self._hidden = True
             self.root.withdraw()
             self._start_tray()
+            if self._icon is None:
+                self._hidden = False
+                self.root.deiconify()
+                try:
+                    self.root.state("normal")
+                except Exception:
+                    pass
         except Exception:
             pass
 
@@ -218,6 +260,22 @@ class TrayIcon:
             toggle = getattr(self.app, "_toggle_lyric", None)
             if callable(toggle):
                 toggle()
+        except Exception:
+            pass
+
+    def _reset_windows(self, icon=None, item=None):
+        """托盘菜单：一键把主窗口 / 桌面模式窗口拉回默认位置（防止拖到屏幕外找不回）。"""
+        try:
+            self.root.after(0, self._reset_windows_main)
+        except Exception:
+            pass
+
+    def _reset_windows_main(self):
+        try:
+            self._hidden = False
+            reset = getattr(self.app, "restore_default_windows", None)
+            if callable(reset):
+                reset()
         except Exception:
             pass
 
