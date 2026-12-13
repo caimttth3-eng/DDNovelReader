@@ -14,7 +14,8 @@ from tkinter import ttk
 from PIL import Image, ImageOps, ImageTk
 from .i18n import T as _T
 from .icons_base64 import ICONS
-from .winpos import fit as _fit_geometry
+from .winpos import fit as _fit_geometry, current as _cur_geometry, apply as _apply_geometry
+from .winpos import monitor_work_area as _monitor_work_area
 
 MIN_W, MIN_H = 1000, 200
 EDGE = 7  # 边缘拉伸热区宽度
@@ -180,7 +181,11 @@ class LyricWindow:
             return True
 
     def _restore_geometry(self):
-        """还原上次的尺寸/位置；关闭窗口记忆或存值不可信时用默认值。"""
+        """还原上次的尺寸/位置；关闭窗口记忆或存值不可信时用默认值。
+
+        多显示器：`winpos.fit` 按所有显示器并集校验，副屏（含主屏左侧的负坐标、
+        跨两块屏的中间位置）原样还原，不再被主屏尺寸夹回主屏。
+        """
         geo = ""
         if self._remember_enabled():
             geo = _fit_geometry(self.settings.get("lyric_geometry", ""), MIN_W, MIN_H,
@@ -192,15 +197,16 @@ class LyricWindow:
                 self._persist({"lyric_geometry": geo})
             except Exception:
                 pass
-        try:
-            self.win.geometry(geo)
-        except Exception:
-            self.win.geometry(DEF_GEO)
+        if not _apply_geometry(self.win, geo):
+            try:
+                self.win.geometry(DEF_GEO)
+            except Exception:
+                pass
 
     def reset_geometry(self):
         """桌面模式窗口回到默认位置与默认大小（托盘「恢复默认位置」入口）。"""
+        _apply_geometry(self.win, DEF_GEO)
         try:
-            self.win.geometry(DEF_GEO)
             self.win.update_idletasks()
         except Exception:
             pass
@@ -612,16 +618,19 @@ class LyricWindow:
 
     def _toggle_fullscreen(self):
         if not self._fullscreen:
-            self._normal_geo = self.win.geometry()
+            self._normal_geo = _cur_geometry(self.win) or self.win.geometry()
             sw, sh = self.win.winfo_screenwidth(), self.win.winfo_screenheight()
-            self.win.geometry(f"{sw}x{sh}+0+0")
+            wa = _monitor_work_area(self.win.winfo_rootx(), self.win.winfo_rooty())
+            wx, wy, ww, wh = wa if wa else (0, 0, sw, sh)
+            # 全屏铺满窗口所在的那块显示器，不再一律贴主屏
+            _apply_geometry(self.win, "%dx%d+%d+%d" % (ww, wh, wx, wy))
             self.win.attributes("-alpha", 0.90)
             self.text_cv.set_font(("微软雅黑", self._font_size + 10, "bold"))
             self._b_full["active"] = True
             _icon(self._b_full["cv"], "fullscreen", self.ACCENT)
         else:
             if self._normal_geo:
-                self.win.geometry(self._normal_geo)
+                _apply_geometry(self.win, self._normal_geo)
             self._apply_bg_mode()
             self.text_cv.set_font(("微软雅黑", self._font_size, "bold"))
             self._b_full["active"] = False
@@ -753,7 +762,8 @@ class LyricWindow:
             # 只在值可信时写几何：窗口刚创建还没映射时 geometry() 是 "1x1+x+y"，
             # 存进去下次就会还原成 1 像素；全屏时也不要把整个屏幕尺寸存成常态尺寸。
             if self._remember_enabled() and not self._fullscreen:
-                geo = _fit_geometry(self.win.geometry(), MIN_W, MIN_H,
+                geo = _fit_geometry(_cur_geometry(self.win) or self.win.geometry(),
+                                    MIN_W, MIN_H,
                                     self.win.winfo_screenwidth(), self.win.winfo_screenheight(), "")
                 if geo:
                     vals["lyric_geometry"] = geo

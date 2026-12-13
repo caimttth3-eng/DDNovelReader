@@ -149,6 +149,12 @@ EDGE_VOICES_KO = [
 ]
 
 
+# 句末标点后紧跟的收尾符号：`他说：“你好。”天亮了。` 会被切成
+# `他说：“你好。` + `”天亮了。`，收尾引号必须并回上一句，否则字幕里
+# 第一句丢右引号、第二句开头冒出孤零零的 `”`。
+_CLOSERS = "”’\"')）]】}》〉」』"
+
+
 def split_sentences(text):
     """把正文切成朗读用的小句：优先按句末标点，长句按逗号/换行二次切分。"""
     parts = _SENT_END.split(text)
@@ -162,7 +168,18 @@ def split_sentences(text):
             if not sub:
                 continue
             out.extend(_hard_split(sub))
-    return out
+    # 收尾引号/括号并回上一句（切分点落在 `。”` 中间时）
+    merged = []
+    for p in out:
+        while merged and p and p[0] in _CLOSERS:
+            k = 0
+            while k < len(p) and p[k] in _CLOSERS:
+                k += 1
+            merged[-1] += p[:k]
+            p = p[k:].strip()
+        if p:
+            merged.append(p)
+    return merged
 
 
 def _hard_split(s):
@@ -1028,6 +1045,9 @@ class SpeechController:
         self._applied_rate = None
         self._rate = 200
         self._sentence_gap = 0.10
+        self._chapter_gap = 0.80   # 章节之间的停顿（秒），跨章时额外停一次
+        self._read_title = True    # 是否把章节名读出来
+        self._announce_first = True  # 本次会话是否播报起始章名（跳句会话为 False）
         self._backend = "sapi"
         self._edge_voice = "zh-CN-XiaoxiaoNeural"
         self._external_voice = None
@@ -1182,6 +1202,16 @@ class SpeechController:
         """句子之间的停顿间隔（秒），默认 0.10。"""
         with self._cv:
             self._sentence_gap = max(0.0, float(gap))
+
+    def set_chapter_gap(self, gap):
+        """章节之间的停顿（秒），默认 0.80；0 = 不额外停。"""
+        with self._cv:
+            self._chapter_gap = max(0.0, float(gap))
+
+    def set_read_chapter_title(self, on):
+        """是否在每章开头朗读章节名（默认开）。"""
+        with self._cv:
+            self._read_title = bool(on)
 
     def set_volume(self, volume):
         """设置本程序音量（0-100），即时应用到当前进程音频会话。"""
@@ -1945,6 +1975,8 @@ class SpeechController:
             self._off = int(char_offset)
             self._gen = token
             self._state = "playing"
+            # 跳句（keep_prefetch=True）不重读章节名：否则每按一次 → 都要先合成一次标题
+            self._announce_first = not keep_prefetch
             self._cv.notify_all()
 
     def pause(self):
@@ -2074,12 +2106,23 @@ class SpeechController:
 
     @staticmethod
     def _coinit_com():
-        """初始化当前线程的 COM 公寓（幂等），供 SAPI/pyttsx3 在朗读工作线程使用。"""
+        """初始化当前线程的 COM 公寓（幂等），供 SAPI/pyttsx3 在朗读工作线程使用。
+
+        comtypes/pythoncom 不一定装了，最后的兜底是直接调 ole32.CoInitialize：
+        少了这一步，pyttsx3.init() 会抛 CO_E_NOTINITIALIZED（0x800401F0），
+        表现为「系统语音不可用」。
+        """
         for mod in ("comtypes", "pythoncom"):
             try:
                 getattr(__import__(mod), "CoInitialize")()
+                return
             except Exception:
-                pass
+                continue
+        try:
+            import ctypes
+            ctypes.windll.ole32.CoInitialize(None)
+        except Exception:
+            pass
 
     def _sync_props(self):
         with self._cv:
@@ -2112,6 +2155,8 @@ class SpeechController:
         """
         chapters = book.chapters
         self._edge_fail_posted = False
+        announce_first = getattr(self, "_announce_first", True)
+        last_ci = None
         try:
             while True:
                 if self._should_stop(gen):
@@ -2128,6 +2173,20 @@ class SpeechController:
                         self._state = "idle"
                         self._cv.notify_all()
                     return
+                if ci != last_ci:
+                    if last_ci is not None:
+                        # 跨章：先按「章节停顿」停一拍，再把新章名读出来
+                        if not self._wait_gap(self._chapter_gap, gen):
+                            return
+                        self._speak_chapter_title(chapters, ci, gen)
+                        if self._should_stop(gen):
+                            return
+                    elif announce_first and off == 0:
+                        # 从章节开头开始读（启动朗读 / 手动从本章头读）：先读章节名
+                        self._speak_chapter_title(chapters, ci, gen)
+                        if self._should_stop(gen):
+                            return
+                    last_ci = ci
                 orig_content = chapters[ci].content
                 clean_text, cmap = chapters[ci].tts_content()
                 # 传入/保存的进度是「原文偏移」，朗读在「纯净文本」上切句，二者互转
@@ -2150,22 +2209,21 @@ class SpeechController:
                 if self._backend == "edge":
                     with self._cv:
                         self._cur_voice = self._resolve_cur_voice(ci, orig_off)
-                self._post(
-                    {
-                        "type": "sentence_start",
-                        "chapter_idx": ci,
-                        "char_offset": orig_off,
-                        "text": text,
-                    },
-                    gen,
-                )
+                # 字幕事件不在合成前发：改成音频真正开始播放的那一刻再发，
+                # 否则网络合成慢时字幕会比声音早 0.3~2 秒（表现为「桌面模式偶尔不同步」）
+                start_evt = {
+                    "type": "sentence_start",
+                    "chapter_idx": ci,
+                    "char_offset": orig_off,
+                    "text": text,
+                }
                 if self._backend in ("edge", "external"):
                     ok = self._speak_edge(
                         text, gen, ci, orig_off, clean_text, next_clean, chapters,
-                        actual_clean_off,
+                        actual_clean_off, start_event=start_evt,
                     )
                 else:
-                    ok = self._speak_sapi(text, gen)
+                    ok = self._speak_sapi(text, gen, start_event=start_evt)
                 if not ok:
                     return
                 if self._should_stop(gen):
@@ -2190,6 +2248,57 @@ class SpeechController:
             # 预取队列不归会话所有：它由 stop() 关闭，跳句时保留给下一个会话复用。
             self._post({"type": "stopped"}, gen)
 
+    def _wait_gap(self, seconds, gen):
+        """可被停止/暂停打断的停顿（50ms 粒度），返回 False 表示会话已作废。"""
+        try:
+            end = time.time() + max(0.0, float(seconds))
+        except Exception:
+            return True
+        while True:
+            if self._should_stop(gen):
+                return False
+            left = end - time.time()
+            if left <= 0:
+                return True
+            with self._cv:
+                if self._state == "paused":
+                    self._cv.wait(0.1)
+                    continue
+            time.sleep(min(0.05, left))
+
+    def _speak_chapter_title(self, chapters, ci, gen):
+        """把章节名当成一句朗读（不改进度、不进整本缓存）。
+
+        标题没有正文偏移，缓存键对不上，所以这里直接现场合成；失败就静默跳过，
+        绝不能因为标题读不出来把整章朗读卡住。
+        """
+        with self._cv:
+            enabled = self._read_title
+            backend = self._backend
+        if not enabled:
+            return True
+        try:
+            title = (chapters[ci].title or "").strip()
+        except Exception:
+            title = ""
+        if not title:
+            return True
+        evt = {"type": "chapter_title", "chapter_idx": ci, "title": title}
+        if self._should_stop(gen):
+            return False
+        try:
+            if backend in ("edge", "external"):
+                try:
+                    audio, _words = self._edge_synthesize(title)
+                except Exception:
+                    audio = None
+                if audio:
+                    return self._speak_edge_play(audio, gen, [], start_event=evt)
+                return self._speak_sapi(title, gen, fallback=True, start_event=evt)
+            return self._speak_sapi(title, gen, start_event=evt)
+        except Exception:
+            return True
+
     @staticmethod
     def _next_chunk(content, offset):
         seg = content[offset:]
@@ -2203,7 +2312,7 @@ class SpeechController:
         return text, offset + start + len(text), start
 
     # ---------- SAPI 后端 ----------
-    def _speak_sapi(self, text, gen, fallback=False):
+    def _speak_sapi(self, text, gen, fallback=False, start_event=None):
         """系统语音朗读一句：先合成到临时 WAV，再交给 AudioBus 播放。
 
         不再用 pyttsx3 的实时 say()/iterate() 直接出声——那条路径既不能在按键瞬间
@@ -2251,7 +2360,7 @@ class SpeechController:
                     return True  # 引擎没吐出音频：跳过本句继续读，不中断整本
             except OSError:
                 return True
-            return self._play_audio_file(tmp_path, gen)
+            return self._play_audio_file(tmp_path, gen, start_event)
         except Exception as e:
             self._post({"type": "error", "message": f"朗读出错：{e}"})
             return False
@@ -2305,13 +2414,18 @@ class SpeechController:
             if cl_off is not None and (pci, pstart) > (ci, cl_off):
                 return None, None, True          # 已越过目标句（文本切分不一致）→ 重建
 
-    def _speak_edge(self, text, gen, ci, off, content, next_off, chapters, cl_off=None):
+    def _speak_edge(self, text, gen, ci, off, content, next_off, chapters, cl_off=None,
+                    start_event=None):
         """Edge 语音：整本缓存命中直接播放；否则复用预取/现场合成；失败回退系统语音。
-        多人有声模式逐句独立音色，禁用批量预取（音色随句变化，预取会串音色）。"""
+        多人有声模式逐句独立音色，禁用批量预取（音色随句变化，预取会串音色）。
+
+        `start_event`：字幕/高亮事件，等音频真正开始播放时再发（见 `_play_audio_file`）。
+        """
         cached = self._cached_audio(ci, off) if self._backend in ("edge", "external") else None
         if cached:
             # 命中整本缓存：词表从同目录的 .words.json 读（缺文件则只有句子级高亮）
-            return self._speak_edge_play(cached, gen, self._cached_words(ci, off))
+            return self._speak_edge_play(cached, gen, self._cached_words(ci, off),
+                                         start_event=start_event)
         multi_mode = self._multi_roles is not None
         audio = None
         words = []
@@ -2361,7 +2475,7 @@ class SpeechController:
                 except Exception:
                     audio = None
         if audio:
-            return self._speak_edge_play(audio, gen, words)
+            return self._speak_edge_play(audio, gen, words, start_event=start_event)
         # 联网失败：回退系统语音（仅提示一次）
         if not self._edge_fail_posted:
             self._edge_fail_posted = True
@@ -2375,13 +2489,14 @@ class SpeechController:
             except Exception:
                 pass
             self._edge_prefetch = None
-        return self._speak_sapi(text, gen, fallback=True)
+        return self._speak_sapi(text, gen, fallback=True, start_event=start_event)
 
-    def _speak_edge_play(self, audio, gen, words=None):
+    def _speak_edge_play(self, audio, gen, words=None, start_event=None):
         """把一句音频字节写成临时文件，交给唯一的播放函数。
 
         words 是这句的逐词时间轴；句首静音被裁掉多少毫秒，词表就整体前移多少，
         否则高亮会整体偏晚（实测 edge 句头静音 ~150ms）。
+        `start_event` 在真正开始播放后发出。
         """
         if not audio:
             return False
@@ -2400,7 +2515,7 @@ class SpeechController:
             tmp.write(audio)
             tmp.flush()
             tmp.close()
-            return self._play_audio_file(tmp_path, gen)
+            return self._play_audio_file(tmp_path, gen, start_event)
         finally:
             if tmp_path:
                 try:
@@ -2423,17 +2538,22 @@ class SpeechController:
             return None
         return word_at(words, self.playback_position_ms())
 
-    def _play_audio_file(self, path, gen):
+    def _play_audio_file(self, path, gen, start_event=None):
         """唯一播放函数（Edge / GPT-SoVITS / 系统语音共用）。
 
         令牌过期（用户又按了一次键 / 停止朗读）时连媒体都不打开，绝不会有旧句在新
         位置开读前闪一下声音；播放期间的暂停/停止也由令牌与状态统一裁决。
+
+        `start_event`：字幕/高亮事件在 `bus.play()` 成功后立即发出——此时声音才真正
+        开始，字幕与音频对齐；合成耗时不再算进「字幕提前量」（同步问题根因）。
         """
         if not path or self._should_stop(gen):
             return False
         try:
             if not self._bus.play(path, gen, self._volume):
                 return False
+            if start_event:
+                self._post(start_event, gen)
             while self._bus.playing():
                 if self._should_stop(gen):
                     self._bus.stop_now()

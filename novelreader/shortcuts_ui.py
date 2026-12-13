@@ -135,9 +135,59 @@ class ShortcutsMixin:
             self._exit_fullscreen()
         else:
             self._enter_fullscreen()
+    def _work_area(self):
+        """当前窗口所在显示器的工作区 (x, y, w, h)（去掉任务栏）。"""
+        try:
+            from .winpos import monitor_work_area
+            wa = monitor_work_area(self.root.winfo_rootx(), self.root.winfo_rooty())
+            if wa:
+                return wa
+        except Exception:
+            pass
+        return 0, 0, self.root.winfo_screenwidth(), self.root.winfo_screenheight()
+
+    def _fill_work_area(self):
+        """把主窗口铺满所在显示器的工作区，但**保留标题栏与边框**（可拖拽拉伸）。
+
+        Tk 的 `geometry` 坐标指**外框**在屏幕上的位置（Windows 实测：+100+100
+        时外框左上角就在 100,100，客户区在 108,131），而宽高指客户区。所以
+        位置直接用工作区原点，宽高要扣掉「外框 - 客户区」的差，否则右边和
+        底边会各多出一条压到工作区外。
+        """
+        wx, wy, ww, wh = self._work_area()
+        self.root.update_idletasks()
+        bw = bh = 0
+        if os.name == "nt":
+            try:
+                import ctypes
+                import ctypes.wintypes
+                hwnd = int(self.root.wm_frame(), 16)
+                rc = ctypes.wintypes.RECT()
+                ctypes.windll.user32.GetWindowRect(hwnd, ctypes.byref(rc))
+                bw = max(0, int(rc.right - rc.left) - self.root.winfo_width())
+                bh = max(0, int(rc.bottom - rc.top) - self.root.winfo_height())
+            except Exception:
+                bw = bh = 0
+        w = max(640, int(ww) - bw)
+        h = max(400, int(wh) - bh)
+        try:
+            self.root.geometry("%dx%d+%d+%d" % (w, h, int(wx), int(wy)))
+        except Exception:
+            pass
+
     def _enter_fullscreen(self):
+        if self._fullscreen:
+            return
         self._fullscreen = True
-        self.root.attributes("-fullscreen", True)
+        # 进入前记住原窗口形态：退出时原样还原（最大化状态也要还原）
+        try:
+            self._pre_fs_geo = self.root.geometry()
+        except Exception:
+            self._pre_fs_geo = ""
+        try:
+            self._pre_fs_zoomed = self.root.state() == "zoomed"
+        except Exception:
+            self._pre_fs_zoomed = False
         self._toolbar.grid_remove()
         self._shelf_was_visible = getattr(self, '_shelf_visible', False)
         self._chapter_was_visible = getattr(self, '_chapter_panel_visible', False)
@@ -154,6 +204,12 @@ class ShortcutsMixin:
         self._overlay.grid(row=0, column=0, columnspan=2, sticky="ew")
         self._tick_overlay()
         try:
+            if self.root.state() == "zoomed":
+                self.root.state("normal")
+        except Exception:
+            pass
+        self._fill_work_area()
+        try:
             self.text_menu.entryconfigure(self._fullscreen_menu_index, label=_T("退出全屏"))
         except Exception:
             pass
@@ -161,9 +217,17 @@ class ShortcutsMixin:
         if not self._fullscreen:
             return
         self._fullscreen = False
-        self.root.attributes("-fullscreen", False)
         self._overlay.grid_remove()
         self._toolbar.grid()
+        # 还原进入前的窗口尺寸/位置；原来是最大化就还原成最大化
+        try:
+            if getattr(self, "_pre_fs_zoomed", False):
+                self.root.state("zoomed")
+            elif getattr(self, "_pre_fs_geo", ""):
+                from .winpos import apply as _apply_geo
+                _apply_geo(self.root, self._pre_fs_geo)
+        except Exception:
+            pass
         try:
             pane_paths = [str(p) for p in self._inner_paned.panes()]
             if getattr(self, '_shelf_was_visible', False):

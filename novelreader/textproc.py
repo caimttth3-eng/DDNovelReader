@@ -23,10 +23,14 @@ _WS = frozenset(
     " \t\n\r\v\f\u3000\u00a0\u200b\u200c\u200d\u200e\u200f\u2060\ufeff"
 )
 
-# 标点（TTS 停顿点）：保留单个，折叠连续多个
+# 标点（TTS 停顿点）：保留单个，折叠连续多个。
+# 注意：**成对符号（引号 / 括号）不在其中**——它们贴着句末标点时会被折叠吃掉，
+# 桌面模式显示的就是这份文本，表现为「对话的收尾引号不见」。
 _PUNCT = frozenset(
-    "，。！？；：、,.!?;:…·—～~‘’“”\"'()（）[]【】{}《》〈〉"
+    "，。！？；：、,.!?;:…·—~"
 )
+# 成对符号：原样保留（不折叠、也不被折叠吞掉）
+_PAIRS = frozenset("“”‘’\"'()（）[]【】{}《》〈〉「」『』")
 # 句子终止符：段落/句子停顿的关键，折叠时优先保留
 _SENT_END = frozenset("。！？；!?;")
 
@@ -89,7 +93,8 @@ def _strip_decor_lines(content):
         line = content[pos:end]
         m = _TAIL_DECOR_RE.search(line)
         keep_len = m.start() if m else len(line)
-        if _READABLE_RE.search(line[:keep_len]):
+        if _READABLE_RE.search(line[:keep_len]) or any(
+                c in _PAIRS for c in line[:keep_len]):
             out.append(line[:keep_len])
             idx.extend(range(pos, pos + keep_len))
         pos = end + 1
@@ -104,7 +109,8 @@ def preprocess_for_tts(content):
     2. 删除所有空白（空格/制表/换行/全角空格/零宽字符等）；
     3. 删除 emoji 与颜文字/装饰符号；
     4. 连续标点折叠为一个：优先保留运行中的句子终止符（如“。！？”保留一个
-       终止符），否则保留第一个标点——避免 TTS 长时间静音，同时保住句子停顿。
+       终止符），否则保留第一个标点——避免 TTS 长时间静音，同时保住句子停顿；
+       **引号/括号一律原样保留**，否则 `他说：“……”` 的收尾引号会被折叠吃掉。
 
     返回：
         (clean_text: str, cmap: array('I'))

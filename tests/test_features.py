@@ -501,7 +501,7 @@ def main():
 
     # 引擎朗读：读纯净文本、事件回传原文偏移（实例级 monkeypatch，双参）
     _te_sapi = app.tts._speak_sapi
-    app.tts._speak_sapi = lambda text, gen: (_synth_calls.append(text), True)[1]
+    app.tts._speak_sapi = lambda text, gen, **kw: (_synth_calls.append(text), True)[1]
     # 前序快捷键测试曾用 lambda 覆盖 app.tts.start 实例属性，此处恢复真实实现
     app.tts.start = _te.SpeechController.start.__get__(app.tts, type(app.tts))
     _dt_book = book_loader.BookContent("双文本", "", "txt", [

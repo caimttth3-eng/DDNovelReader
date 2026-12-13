@@ -1288,6 +1288,15 @@ class ReaderMixin:
                     return
             except Exception:
                 pass
+        if t == "chapter_title":
+            # 章节名朗读：只在桌面模式显示章节名（正文区留给紧随其后的第一句）
+            lyr = getattr(self, "_lyric", None)
+            if lyr is not None:
+                try:
+                    lyr.show_sentence(evt.get("title", ""), "")
+                except Exception:
+                    pass
+            return
         if t == "sentence_start":
             ci, off, text = evt["chapter_idx"], evt["char_offset"], evt["text"]
             if ci == self.chapter_idx and off < self.char_offset:

@@ -279,9 +279,10 @@ class NovelReaderBase:
             except Exception:
                 zoomed = False
             if not zoomed:
-                from .winpos import fit as _fit_geo
+                from .winpos import fit as _fit_geo, current as _cur_geo
                 self.root.update_idletasks()
-                geo = _fit_geo(self.root.geometry(), 800, 500,
+                raw = _cur_geo(self.root) or self.root.geometry()
+                geo = _fit_geo(raw, 800, 500,
                                self.root.winfo_screenwidth(), self.root.winfo_screenheight(), "")
                 if geo:
                     self.settings["window_geometry"] = geo
@@ -911,6 +912,10 @@ class NovelReaderBase:
         self._ov_time = tk.Label(self._overlay, text="", fg="#e8e8e8", bg="#202124",
                                  font=("微软雅黑", 10, "bold"))
         self._ov_time.pack(side="right", padx=(0, 8), pady=6)
+        # 全屏时工具栏是隐藏的：这里放一个退出按钮，避免只能靠 F11/Esc/菜单出去
+        self._ov_exit = ttk.Button(self._overlay, text=_T("退出全屏"), width=9,
+                                   command=self._exit_fullscreen)
+        self._ov_exit.pack(side="right", padx=(0, 10), pady=4)
     def _build_toolbar(self, parent):
         bar = tk.Frame(parent)
         bar.grid(row=0, column=0, sticky="ew")
@@ -938,6 +943,10 @@ class NovelReaderBase:
                    command=lambda: self._goto_chapter(self.chapter_idx + 1)).pack(side="left", padx=1)
         right1 = tk.Frame(row1b)
         right1.pack(side="right")
+        self.fullscreen_btn = ttk.Button(right1, text=_T("全屏"), width=6,
+                                         command=self._toggle_fullscreen)
+        self.fullscreen_btn.pack(side="left", padx=2)
+        ttk.Separator(right1, orient="vertical").pack(side="left", fill="y", padx=4)
         ttk.Button(right1, text=_T("书架"), command=self._toggle_shelf).pack(side="left", padx=2)
         self.toc_btn = ttk.Button(right1, text=_T("目录"), command=self._toggle_toc)
         self.toc_btn.pack(side="left", padx=2)
@@ -1090,6 +1099,8 @@ class NovelReaderBase:
         self.rate_label.configure(text=_format_multiplier(self.settings.get("tts_rate", 200)))
         self.tts.set_rate(self.settings.get("tts_rate", 200))
         self.tts.set_sentence_gap(self.settings.get("tts_sentence_gap", 0.10))
+        self.tts.set_read_chapter_title(bool(self.settings.get("tts_read_title", True)))
+        self.tts.set_chapter_gap(float(self.settings.get("tts_chapter_gap", 0.80)))
         self.gap_var.set(float(self.settings.get("tts_sentence_gap", 0.10)))
         self.gap_label.configure(text=f"{float(self.settings.get('tts_sentence_gap', 0.10)):.2f}")
         _vol = int(self.settings.get("volume", 100))
