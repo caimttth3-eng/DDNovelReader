@@ -115,6 +115,27 @@ class ThemeMixin:
                 messagebox.showinfo("提示", "停顿已更改，已有的整本缓存将不命中，需要重新缓存。")
         except Exception:
             pass
+    def _on_chapter_gap_change(self, val):
+        """工具栏「阅读」行：章节停顿滑块（0~2.0 秒，界面按 0.1 秒取整）。"""
+        try:
+            v = max(0.0, min(2.0, round(float(val), 1)))
+        except Exception:
+            v = 0.80
+        self.chapter_gap_label.configure(text=f"{v:.1f}s")
+        try:
+            self.tts.set_chapter_gap(v)
+        except Exception:
+            pass
+    def _on_chapter_gap_release(self, event=None):
+        """松开章节停顿滑块：吸附到 0.1 秒并落盘。"""
+        try:
+            v = max(0.0, min(2.0, round(float(self.chapter_gap_var.get()), 1)))
+        except Exception:
+            v = 0.80
+        self.chapter_gap_var.set(v)
+        self.chapter_gap_label.configure(text=f"{v:.1f}s")
+        self.settings["tts_chapter_gap"] = v
+        self.storage.set_setting("tts_chapter_gap", v)
     def _on_theme_change(self, event):
         _rev = {_T(k): k for k in THEMES}
         theme = _rev.get(self.theme_cb.get(), self.theme_cb.get())

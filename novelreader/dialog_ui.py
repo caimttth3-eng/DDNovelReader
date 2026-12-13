@@ -97,10 +97,6 @@ class DialogMixin:
             ("word", _T("朗读章节名"),
              _T("开") if self.settings.get("tts_read_title", True) else _T("关"),
              self._toggle_read_title),
-            # 章节停顿：点一下在 0 / 0.4 / 0.8 / 1.2 / 2.0 秒之间轮换
-            ("engine", _T("章节停顿"),
-             "%.1fs" % float(self.settings.get("tts_chapter_gap", 0.80)),
-             self._cycle_chapter_gap),
             ("keyboard", _T("快捷键说明"), _T("Ctrl/±"), self._show_shortcuts_dialog),
             ("changelog", _T("更新记录"), _T("版本历史"), self._show_changelog_dialog),
             ("about", _T("关于"), _T("版本/作者"), self._show_about),
@@ -201,31 +197,6 @@ class DialogMixin:
         except Exception:
             pass
         self._flash_status(_T("已开启章节名朗读") if new else _T("已关闭章节名朗读"))
-
-    _CHAPTER_GAP_STEPS = (0.0, 0.4, 0.8, 1.2, 2.0)
-
-    def _cycle_chapter_gap(self):
-        """设置面板：章节停顿在 0 / 0.4 / 0.8 / 1.2 / 2.0 秒之间轮换。"""
-        try:
-            cur = float(self.settings.get("tts_chapter_gap", 0.80))
-        except Exception:
-            cur = 0.80
-        steps = self._CHAPTER_GAP_STEPS
-        nxt = steps[0]
-        for v in steps:
-            if v > cur + 1e-6:
-                nxt = v
-                break
-        self.settings["tts_chapter_gap"] = nxt
-        try:
-            self.storage.set_setting("tts_chapter_gap", nxt)
-        except Exception:
-            pass
-        try:
-            self.tts.set_chapter_gap(nxt)
-        except Exception:
-            pass
-        self._flash_status(_T("章节停顿已设为 {s} 秒").format(s="%.1f" % nxt))
 
     def _close_settings_panel(self):
         """收起设置列表面板，并解除主窗口的点击监听。"""

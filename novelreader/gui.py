@@ -1020,6 +1020,18 @@ class NovelReaderBase:
         )
         self.tap_turn_chk.pack(side="left", padx=(0, 6))
 
+        ttk.Separator(row2b, orient="vertical").pack(side="left", fill="y", padx=8)
+        _lbl(row2b, _T("章节停顿"))
+        self.chapter_gap_var = tk.DoubleVar(value=0.80)
+        self.chapter_gap_scale = ttk.Scale(
+            row2b, from_=0, to=2.0, variable=self.chapter_gap_var,
+            command=self._on_chapter_gap_change, length=90,
+        )
+        self.chapter_gap_scale.pack(side="left", padx=(2, 4))
+        self.chapter_gap_scale.bind("<ButtonRelease-1>", self._on_chapter_gap_release)
+        self.chapter_gap_label = tk.Label(row2b, text="0.8s", width=5, font=("微软雅黑", 10))
+        self.chapter_gap_label.pack(side="left")
+
         # ---- 第 3 行：朗读控制 ----
         row3 = tk.Frame(bar)
         row3.pack(fill="x", pady=(1, 3))
@@ -1100,7 +1112,10 @@ class NovelReaderBase:
         self.tts.set_rate(self.settings.get("tts_rate", 200))
         self.tts.set_sentence_gap(self.settings.get("tts_sentence_gap", 0.10))
         self.tts.set_read_chapter_title(bool(self.settings.get("tts_read_title", True)))
-        self.tts.set_chapter_gap(float(self.settings.get("tts_chapter_gap", 0.80)))
+        _cg = float(self.settings.get("tts_chapter_gap", 0.80))
+        self.tts.set_chapter_gap(_cg)
+        self.chapter_gap_var.set(_cg)
+        self.chapter_gap_label.configure(text=f"{_cg:.1f}s")
         self.gap_var.set(float(self.settings.get("tts_sentence_gap", 0.10)))
         self.gap_label.configure(text=f"{float(self.settings.get('tts_sentence_gap', 0.10)):.2f}")
         _vol = int(self.settings.get("volume", 100))
