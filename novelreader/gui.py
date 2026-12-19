@@ -821,13 +821,12 @@ class NovelReaderBase:
 
         # 阅读区右键菜单
         self.text_menu = tk.Menu(self.root, tearoff=0)
-        self.text_menu.add_command(label=_T("◀ 上一章"), command=lambda: self._goto_chapter(self.chapter_idx - 1))
-        self.text_menu.add_command(label=_T("下一章 ▶"), command=lambda: self._goto_chapter(self.chapter_idx + 1))
-        self.text_menu.add_separator()
         self.text_menu.add_command(label=_T("从该段开始朗读"), command=self._read_from_paragraph)
         self.text_menu.add_command(label=_T("复制"), command=self._copy_selection)
         self.text_menu.add_command(label=_T("🔖 添加书签/划线"), command=self._add_bookmark_from_selection)
         self.text_menu.add_command(label=_T("重新分章（整本）"), command=self._reprocess_current_book)
+        self.text_menu.add_command(label=_T("上一章"), command=lambda: self._goto_chapter(self.chapter_idx - 1))
+        self.text_menu.add_command(label=_T("下一章"), command=lambda: self._goto_chapter(self.chapter_idx + 1))
         self.text_menu.add_separator()
         self.text_menu.add_command(label=_T("百度搜索"), command=lambda: self._search_selection("baidu"))
         self.text_menu.add_command(label=_T("谷歌搜索"), command=lambda: self._search_selection("google"))
