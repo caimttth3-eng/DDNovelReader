@@ -6,6 +6,13 @@ APP_NAME = "多多朗读"
 # 最新版本在前。每次发版时在此追加新条目，并同步更新 novelreader/__init__.py 的 __version__。
 VERSION_HISTORY = [
     {
+        "version": "2.3.7",
+        "date": "2026-12-20",
+        "changes": [
+            "阅读区右键菜单新增「上一章」「下一章」，不用回到顶部工具栏就能直接切换章节。",
+        ],
+    },
+    {
         "version": "2.3.6",
         "date": "2026-12-19",
         "changes": [
