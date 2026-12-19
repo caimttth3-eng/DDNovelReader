@@ -5,6 +5,16 @@
 
 ## 已实装（勾选留档）
 
+### v2.3.6（2026-12-19 归档）：朗读中滚动回跳跟读 + 朗读防息屏
+
+> 起因：B 站评论反馈「朗读时手动拉动滑动条看下文、当前朗读部分不在可视范围后，后续朗读不会回到当前位置反色跟读，桌面模式窗口也像暂停一样；希望出范围后几秒自动返回当前阅读点」，以及「朗读时阻止电脑无操作关闭显示器和进入睡眠」。查代码确认：`_on_scroll()` 在朗读中把 `char_offset` 改成视口位置，后续 `sentence_start` 被「位置只前进」守卫整条丢弃；防息屏功能完全不存在。
+
+- [x] **朗读位置不再被滚动覆盖**：`_on_scroll()` 在朗读进行中（播放/暂停）只改视口，不改 `char_offset`、不落盘；滚动条回调改走 `_on_text_scrollbar()`，拖动滑块/点滑槽同样检测离开朗读点
+- [x] **句子事件守卫基线独立**：`_handle_tts_event()` 的 `sentence_start` / `sentence_done` 改用 `_tts_pos`（新会话由 `_start_tts` 置为 `(ci, -1)`，只由朗读事件推进），手动滚动/翻页不再导致事件被丢弃，高亮与桌面模式字幕持续更新
+- [x] **几秒自动回朗读点**：`_note_manual_scroll()` 在朗读中检测到高亮滚出可视范围即挂起跟滚（`_follow_suspended`）并排 3 秒定时器（每次滚动重新计时）；期间句子照常高亮/更新桌面模式字幕但不抢视口，到点 `_return_to_reading_point()` 用 `_pin_highlight_top()` / `_page_follow_highlight()` 拉回；用户自己滚回范围内则取消定时恢复跟读；`_clear_highlight()` 清理挂起与定时器
+- [x] **朗读防熄屏**：新增 `novelreader/power_keep.py`（Windows `SetThreadExecutionState(ES_CONTINUOUS|ES_SYSTEM_REQUIRED|ES_DISPLAY_REQUIRED)`，macOS `caffeinate -d -i` 子进程，Linux `systemd-inhibit`）；`_set_tts_ui()` 在 `playing` 时开启、`paused/stopped`（含播完）立即恢复；`_on_close()` 兜底 `reset()`
+- [x] **回归**：新增 `tests/test_v236_scroll_follow_awake.py`（29 项 ALL PASS：滚动不改位置、滚出挂起与定时器、等待期字幕/高亮继续且不抢视口、到点回跳、旧位置事件仍被丢弃、滚动条拖动、滚回取消、非朗读滚动原逻辑、防熄屏开关与幂等）；`test_v235_quote_chapter`、`test_tts_paging`、`test_window_memory`、`test_page_ui`、`test_word_highlight` 全绿；实测 Windows `SetThreadExecutionState` 返回 `0x80000000` → `0x80000003`
+
 ### v2.3.5（2026-12-13 归档）：多屏窗口记忆 + 真全屏 + 章节名/章节停顿 + 引号与字幕修复
 
 > 起因：B 站评论区六类反馈（副屏位置记不住、桌面模式位置不记、章节名不读、章节间无停顿、工具栏太占空间、桌面模式字幕不同步 / 对白丢引号）。用户拍板「全部都做」；全屏先做过可拉伸窗口版，实测不好用后取消窗口模式、保留工具栏「全屏」按钮并改回真全屏；章节停顿从设置面板移到工具栏「阅读」行滑块。

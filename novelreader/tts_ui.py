@@ -57,6 +57,13 @@ class TtsMixin:
                 return
         except Exception:
             pass  # 探测/启动逻辑异常不影响正常朗读
+        # 新会话的位置基线：句子事件只允许在这个位置之后推进（旧会话事件另有令牌过滤）
+        self._tts_pos = (int(ci), -1)
+        self._follow_suspended = False
+        try:
+            self._cancel_scroll_return()
+        except Exception:
+            pass
         self.tts.start(book, ci, off, keep_prefetch=keep_prefetch)
 
     def _ensure_gptsovits_async(self, on_done):
@@ -152,6 +159,12 @@ class TtsMixin:
             }.get(why, _T("GPT-SoVITS 服务不可用"))
             messagebox.showinfo(_T("提示"), msg)
             return
+        self._tts_pos = (int(ci), -1)
+        self._follow_suspended = False
+        try:
+            self._cancel_scroll_return()
+        except Exception:
+            pass
         self.tts.start(book, ci, off, keep_prefetch=keep_prefetch)
 
     def _tts_toggle(self):
@@ -212,6 +225,12 @@ class TtsMixin:
         self.tts_status_label.configure(text=msg)
         self._status_timer = self.root.after(4000, lambda: self.tts_status_label.configure(text=""))
     def _set_tts_ui(self, state):
+        # 朗读播放中阻止系统自动熄屏 / 睡眠；暂停、停止、播完立即恢复
+        try:
+            from .power_keep import set_awake
+            set_awake(state == "playing")
+        except Exception:
+            pass
         if state == "playing":
             self.tts_toggle_btn.configure(text=_T("⏸ 暂停"), state="normal")
             self.tts_stop_btn.configure(state="normal")

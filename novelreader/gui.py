@@ -800,7 +800,7 @@ class NovelReaderBase:
             relief="flat",
             cursor="arrow",
         )
-        tscroll = self._make_scrollbar(read_frame, self.text.yview)
+        tscroll = self._make_scrollbar(read_frame, self._on_text_scrollbar)
         self.text.configure(yscrollcommand=tscroll.set)
         tscroll.pack(side="right", fill="y")
         self.text.pack(side="left", fill="both", expand=True)
@@ -1281,6 +1281,11 @@ class NovelReaderBase:
         return f"{n / 1024 / 1024:.2f} MB"
     def _on_close(self):
         self.tts.stop()
+        try:
+            from .power_keep import reset as _power_reset
+            _power_reset()
+        except Exception:
+            pass
         try:
             # 关闭时自动暂停所有书的音频缓存：保留进度，下次可「继续上次下载」，避免无用功
             self.tts.pause_all_book_cache()

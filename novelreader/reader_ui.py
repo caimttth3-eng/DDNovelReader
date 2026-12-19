@@ -532,17 +532,117 @@ class ReaderMixin:
     def _on_scroll(self, event=None):
         if not self.book:
             return
+        try:
+            reading = self.tts.is_active()
+            playing = self.tts.is_playing()
+        except Exception:
+            reading = playing = False
         if self._page_active():
             # 分页模式下任何滚动（滚轮之外的拖拽/键盘/窗口变化）都重新对齐到完整显示行
             try:
                 paging.snap_index_to_top(self.text, paging.page_top_index(self.text))
             except Exception:
                 pass
-            self._page_settle_top(save=False)
-        else:
+            self._page_settle_top(save=not reading)
+        elif not reading:
             self.char_offset = self._current_offset()
         self._schedule_status_update()
-        self._schedule_save()
+        if reading:
+            # 朗读中手动滚动只改变视口，不覆盖朗读位置、不落盘（以前会把位置顶到
+            # 下文，导致后续 sentence_start 被守卫丢弃：高亮/桌面字幕都不再跟随）。
+            if playing:
+                self._note_manual_scroll()
+        else:
+            self._schedule_save()
+
+    # ---------------- 朗读中手动滚动：几秒后自动回到当前朗读点 ----------------
+    _SCROLL_RETURN_MS = 3000
+
+    def _on_text_scrollbar(self, *args):
+        """正文滚动条回调：拖动滑块/点滑槽时朗读中也能检测到「离开了朗读点」。"""
+        try:
+            self.text.yview(*args)
+        except Exception:
+            pass
+        if not self.book:
+            return
+        if self._page_active():
+            self._on_scroll()
+            return
+        try:
+            if self.tts.is_playing():
+                self._note_manual_scroll()
+        except Exception:
+            pass
+
+    def _cancel_scroll_return(self):
+        t = getattr(self, "_scroll_return_timer", None)
+        if t:
+            try:
+                self.root.after_cancel(t)
+            except Exception:
+                pass
+        self._scroll_return_timer = None
+
+    def _highlight_offscreen(self):
+        """当前朗读高亮是否已经不在可视范围内。"""
+        hi = getattr(self, "_highlight_index", None)
+        if not hi or hi[0] != self.chapter_idx or not hi[1]:
+            return False
+        if self._page_active():
+            try:
+                top, end = self._page_range()
+                off = getattr(self, "_hl_offset", None)
+                if off is None:
+                    return False
+                return not (top <= int(off) < end)
+            except Exception:
+                return False
+        try:
+            self.text.update_idletasks()
+            dline = self.text.dlineinfo(hi[1])
+        except Exception:
+            return False
+        if not dline:
+            return True
+        y = dline[1]
+        h = self.text.winfo_height()
+        return y < 0 or y >= h
+
+    def _note_manual_scroll(self):
+        """朗读中用户手动滚动：滚出朗读点时暂停自动跟滚，几秒后自动拉回朗读点。"""
+        try:
+            if not self.tts.is_playing():
+                return
+        except Exception:
+            return
+        if self._highlight_offscreen():
+            self._follow_suspended = True
+            self._cancel_scroll_return()
+            try:
+                self._scroll_return_timer = self.root.after(
+                    self._SCROLL_RETURN_MS, self._return_to_reading_point)
+            except Exception:
+                self._scroll_return_timer = None
+        else:
+            # 用户自己滚回了朗读点：恢复跟读，不用再定时拉回
+            self._follow_suspended = False
+            self._cancel_scroll_return()
+
+    def _return_to_reading_point(self):
+        self._scroll_return_timer = None
+        self._follow_suspended = False
+        try:
+            if not self.book or not self.tts.is_playing():
+                return
+        except Exception:
+            return
+        if self._page_active():
+            self._page_follow_highlight()
+            return
+        hi = getattr(self, "_highlight_index", None)
+        if hi and hi[0] == self.chapter_idx and hi[1]:
+            self._pin_highlight_top(hi[1])
 
     def _schedule_status_update(self):
         """滚动高频时合并状态栏刷新（进度百分比/章节位置），避免每帧重复配置标签。"""
@@ -1299,10 +1399,13 @@ class ReaderMixin:
             return
         if t == "sentence_start":
             ci, off, text = evt["chapter_idx"], evt["char_offset"], evt["text"]
-            if ci == self.chapter_idx and off < self.char_offset:
+            prev = getattr(self, "_tts_pos", None)
+            if ci == self.chapter_idx and prev and prev[0] == ci and off < prev[1]:
                 # 位置只前进、不回拽：点按跳句时上一会话要等合成完才回吐 sentence_start，
                 # 若照单全收，它会把用户刚选的位置拉回旧句，看起来就是"按键没反应/卡住"。
+                # 基线只由朗读会话自己推进，不再用会随手动滚动改变的 char_offset。
                 return
+            self._tts_pos = (ci, off)
             if ci != self.chapter_idx or self.book is None:
                 self.chapter_idx = ci
                 self.char_offset = off
@@ -1317,8 +1420,10 @@ class ReaderMixin:
                     pass
         elif t == "sentence_done":
             ci, off = evt["chapter_idx"], evt["char_offset"]
-            if ci == self.chapter_idx and off < self.char_offset:
+            prev = getattr(self, "_tts_pos", None)
+            if ci == self.chapter_idx and prev and prev[0] == ci and off < prev[1]:
                 return
+            self._tts_pos = (ci, off)
             self.chapter_idx = ci
             self.char_offset = off
             self._update_status()
@@ -1419,7 +1524,8 @@ class ReaderMixin:
         if self._page_active():
             # 分页模式：页内不滚屏；句子越页才整页翻（见 _page_follow_offset）
             self._page_follow_offset(ci, off)
-        else:
+        elif not getattr(self, "_follow_suspended", False):
+            # 用户手动滚去看下文期间不抢视口，等定时器到点自动回朗读点
             self._pin_highlight_top(anchor)
     def _pin_highlight_top(self, start):
         """把高亮所在显示行钉到窗口第一行（兼容所有空行模式）。
@@ -1478,6 +1584,11 @@ class ReaderMixin:
         self._resize_timer = None
         self._pending_seek_pct = None
         self._status_scroll_timer = None
+        self._follow_suspended = False
+        try:
+            self._cancel_scroll_return()
+        except Exception:
+            pass
         self._stop_word_tick()
         self._clear_word_tag()
         try:
