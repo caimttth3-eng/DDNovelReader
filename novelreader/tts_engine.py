@@ -19,6 +19,7 @@ import hashlib
 import subprocess
 
 import queue
+from collections import deque
 import re
 import tempfile
 import threading
@@ -509,22 +510,80 @@ def list_vits_speakers(base, proxy=None):
     return out
 
 
+class _SynthBudget:
+    """Edge 语音合成总线程预算：直接朗读预取与整本缓存共用同一份总线程数。
+
+    - 总线程数来自下载管理器的「总线程数」设置（3~12，默认 6）；
+    - 预取（high=True）优先拿线程，保证朗读不断句；整本缓存用剩余空闲线程；
+    - 预取队列填满后不再申请，整本缓存可以独占总线程数，因此两者切换时自动动态分配。
+    """
+
+    def __init__(self, total=6):
+        self._cond = threading.Condition()
+        self._total = max(1, int(total or 1))
+        self._active = 0
+        self._waiting_high = 0
+
+    @property
+    def total(self):
+        with self._cond:
+            return self._total
+
+    def set_total(self, n):
+        try:
+            n = max(1, int(n))
+        except Exception:
+            n = 6
+        with self._cond:
+            self._total = n
+            self._cond.notify_all()
+
+    def acquire(self, high=False, stop_evt=None, pause_evt=None):
+        with self._cond:
+            if high:
+                self._waiting_high += 1
+            try:
+                while True:
+                    if stop_evt is not None and stop_evt.is_set():
+                        return False
+                    if pause_evt is not None and not pause_evt.is_set():
+                        return False
+                    if self._active < self._total and (high or self._waiting_high == 0):
+                        self._active += 1
+                        return True
+                    self._cond.wait(0.1)
+            finally:
+                if high:
+                    self._waiting_high -= 1
+                    self._cond.notify_all()
+
+    def release(self):
+        with self._cond:
+            if self._active > 0:
+                self._active -= 1
+            self._cond.notify_all()
+
+
 class _EdgePrefetch:
     """后台批量预取后续句子的音频，缓存最多 MAX_AHEAD 句，句间零卡顿。
 
-    生产线程从 start_off 起按句子顺序合成，放入有界队列（上限 MAX_AHEAD）。
+    多个并发合成线程（默认 4 个）同时合成后续句子，按句序放入有界队列（上限 MAX_AHEAD）。
     队列满则生产者阻塞，天然把预取量限制在 MAX_AHEAD 内，避免过量占用网络与内存。
     当前章节句子取完后自动跨到下一章继续预取——保证「跨章第一句」也有缓存，不卡顿。
     """
 
     MAX_AHEAD = 30
+    PREFETCH_WORKERS = 4  # 预取并发合成线程数（单线程时每句 2~3.5s，队列长期补不满）
 
     def __init__(self, synth_fn, chapters, ci, content, start_off, limit=MAX_AHEAD,
-                 cache_fn=None):
+                 cache_fn=None, workers=PREFETCH_WORKERS, budget=None):
         self._synth = synth_fn
         # 可选：整本缓存查片回调 (ci, orig_off) -> (audio, words) 或 None。
         # 有磁盘缓存时直接读文件，不再重复联网合成，同时避免与后台整本缓存抢微软接口。
         self._cache_fn = cache_fn
+        # 可选：共享总线程预算（与整本缓存共用；传了 budget 后并发数取预算总线程数）
+        self._budget = budget
+        self._workers = max(1, int(workers or 1))
         self._chapters = chapters
         self._ci = ci
         self._content = content
@@ -542,43 +601,95 @@ class _EdgePrefetch:
     def stopped(self):
         return self._stopped.is_set()
 
+    def _iter_sentences(self):
+        """按顺序产出 (ci, start, nxt, text)，章节取完自动跨到下一章。"""
+        ci = self._ci
+        content = self._content
+        off = self._next_off
+        while not self._stopped.is_set():
+            text, nxt, _ = SpeechController._next_chunk(content, off)
+            if not text or nxt <= off:
+                if ci + 1 < len(self._chapters):
+                    ci += 1
+                    content, _cmap = self._chapters[ci].tts_content()
+                    off = 0
+                    self._written_ci = ci
+                    continue
+                return
+            start = off
+            off = nxt
+            self._written_off = nxt
+            self._written_ci = ci
+            yield ci, start, nxt, text
+
+    def _synth_one(self, ci, start, nxt, text):
+        audio = None
+        words = []
+        if self._cache_fn is not None:
+            try:
+                got = self._cache_fn(ci, start)
+                if got:
+                    audio, words = got
+            except Exception:
+                audio = None
+        if audio is None:
+            if self._budget is not None:
+                if not self._budget.acquire(high=True, stop_evt=self._stopped):
+                    return None
+                try:
+                    audio, words = self._synth(text)
+                except Exception:
+                    audio, words = None, []
+                finally:
+                    self._budget.release()
+            else:
+                try:
+                    audio, words = self._synth(text)
+                except Exception:
+                    audio, words = None, []
+        if audio is None:
+            return None
+        return (text, audio, start, nxt, ci, words)
+
     def _run(self):
         try:
-            ci = self._ci
-            content = self._content
-            off = self._next_off
+            pending = deque()  # [(event, box)]，严格按句序提交和消费
+            gen = self._iter_sentences()
+
+            def submit(meta):
+                ci, start, nxt, text = meta
+                evt = threading.Event()
+                box = {}
+
+                def job():
+                    try:
+                        box["item"] = self._synth_one(ci, start, nxt, text)
+                    finally:
+                        evt.set()
+
+                threading.Thread(target=job, daemon=True).start()
+                pending.append((evt, box))
+
             while not self._stopped.is_set():
-                text, nxt, _ = SpeechController._next_chunk(content, off)
-                if not text or nxt <= off:
-                    # 当前章节取完 → 跨到下一章继续预取（下一章开头不再现场合成）
-                    if ci + 1 < len(self._chapters):
-                        ci += 1
-                        content, _cmap = self._chapters[ci].tts_content()
-                        off = 0
-                        self._written_ci = ci
-                        continue
+                # 保持最多 total 句同时在合成；有共享预算时线程数就是「总线程数」设置
+                want = self._budget.total if self._budget is not None else self._workers
+                while len(pending) < want:
+                    try:
+                        meta = next(gen)
+                    except StopIteration:
+                        break
+                    submit(meta)
+                if not pending:
                     break
-                start = off
-                off = nxt
-                self._written_off = nxt
-                self._written_ci = ci
-                audio = None
-                words = []
-                if self._cache_fn is not None:
-                    try:
-                        got = self._cache_fn(ci, start)
-                        if got:
-                            audio, words = got
-                    except Exception:
-                        audio = None
-                if audio is None:
-                    try:
-                        audio, words = self._synth(text)
-                    except Exception:
-                        audio, words = None, []
-                if audio is None:
+                evt, box = pending.popleft()
+                while not evt.wait(0.2):
+                    if self._stopped.is_set():
+                        return
+                if self._stopped.is_set():
+                    return
+                item = box.get("item")
+                if not item:
                     continue
-                item = (text, audio, start, nxt, ci, words)
                 while not self._stopped.is_set():
                     try:
                         self._queue.put(item, timeout=0.5)
@@ -616,14 +727,16 @@ class WholeBookCacher:
     - 支持暂停/继续、章节选择、续传（已缓存文件自动跳过）、容量统计、完成后自动关机。
     """
 
-    WORKERS = 6  # 默认并发下载线程数（可在下载管理器设置 3~12）
+    WORKERS = 6  # 默认整本缓存线程数（实际受共享总线程预算约束）
     SAVE_INTERVAL = 50  # 每完成 N 个任务保存一次进度
 
     def __init__(self, book, book_id, cache_root, voice, rate, chapter_indices=None,
                  bump_cb=None, size_cb=None, flush_cb=None, preset_tasks=None,
-                 workers=None, is_external=False, cache_key=None):
+                 workers=None, is_external=False, cache_key=None, budget=None):
         if workers:
             self.WORKERS = workers
+        # 共享总线程预算（与直接朗读预取共用）；None 时保持旧行为：线程数不受限
+        self._budget = budget
         self._book = book
         self._book_id = str(book_id or "book")  # 书架 id：只用于 GUI 索引，不参与缓存路径
         # 缓存一级目录键 = content_key（跨端/跨机器稳定）；缺省回退书架 id，保持旧调用可用
@@ -919,6 +1032,14 @@ class WholeBookCacher:
                 self._maybe_save()
                 continue
             words = []
+            acquired = True
+            if self._budget is not None:
+                acquired = self._budget.acquire(high=False, stop_evt=self._cancelled,
+                                                pause_evt=self._pause_evt)
+                if not acquired:
+                    if self._cancelled.is_set():
+                        return
+                    return  # 暂停：退出，等待 resume 重新拉线程
             try:
                 if self._is_external:
                     audio, _ext = synth_external(text, self._voice, self._rate)
@@ -929,6 +1050,9 @@ class WholeBookCacher:
                 self._write(ci, off, audio, words)
             except Exception:
                 continue  # 网络/合成失败：不标记完成，留待续传重试（避免 progress 谎报完成）
+            finally:
+                if self._budget is not None and acquired:
+                    self._budget.release()
             with self._lock:
                 self._completed.add(idx)
                 self._done += 1
@@ -1085,7 +1209,8 @@ class SpeechController:
         self._cur_words = []
         self._cur_words_gen = None
         self._tts_cache_dir = None
-        self._cache_workers = 6  # 整本缓存并发下载线程数（gui 启动时从设置读取）
+        self._cache_workers = 6  # 语音合成总线程数（gui 启动时从设置读取；预取与整本缓存共用）
+        self._synth_budget = _SynthBudget(self._cache_workers)
         # 整本语音缓存：按 book_id 管理，每本书独立缓存器，互不阻塞（支持多书同时缓存）
         self._book_cachers = {}
         self._book_cachers_lock = threading.Lock()
@@ -1261,11 +1386,14 @@ class SpeechController:
 
     # ---------- 整本语音缓存 ----------
     def set_cache_workers(self, n):
-        """设置整本缓存并发下载线程数（1~32，界面限制 3~12）。"""
+        """设置语音合成总线程数（1~32，界面限制 3~12）：直读预取与整本缓存共用，动态分配。"""
         try:
             self._cache_workers = max(1, min(32, int(n)))
         except Exception:
             self._cache_workers = 6
+        budget = getattr(self, "_synth_budget", None)
+        if budget is not None:
+            budget.set_total(self._cache_workers)
 
     def set_tts_cache_dir(self, path):
         self._tts_size_persist()  # 切换前把脏索引落盘到旧目录（转移时随目录带走）
@@ -1568,6 +1696,7 @@ class SpeechController:
                 workers=self._cache_workers,
                 is_external=is_external,
                 cache_key=self._ensure_cache_key(bid, book),
+                budget=self._synth_budget,
             )
             self._book_cachers[bid] = cacher
         cacher.start(resume=resume)
@@ -1680,6 +1809,7 @@ class SpeechController:
                 bump_cb=self._tts_size_bump, size_cb=self.tts_cache_size,
                 flush_cb=self._tts_size_persist, preset_tasks=missing_tasks,
                 cache_key=self._ensure_cache_key(bid, book),
+                budget=self._synth_budget,
             )
             self._book_cachers[bid] = cacher
         cacher.start(resume=False)
@@ -2535,9 +2665,14 @@ class SpeechController:
                     self._edge_synthesize, chapters, ci, content, next_off,
                     _EdgePrefetch.MAX_AHEAD,
                     cache_fn=self._prefetch_cached_audio,
+                    budget=self._synth_budget,
                 )
                 try:
-                    audio, words = self._edge_synthesize(text)
+                    self._synth_budget.acquire(high=True)
+                    try:
+                        audio, words = self._edge_synthesize(text)
+                    finally:
+                        self._synth_budget.release()
                 except Exception:
                     audio = None
         if audio:

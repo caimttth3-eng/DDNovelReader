@@ -11,6 +11,8 @@
 - [x] **回归**：新增 `tests/test_cache_from_chapter_selection.py`（8 项 ALL PASS：点选章节后只选后半段、传给 `start_book_cache` 的是子集、非当前书也按点选章节起算）；相关缓存测试全绿
 - [x] **整本缓存续传修复**：预取队列命中整本缓存时关闭旧队列并清空状态；`_EdgePrefetch` 优先读磁盘缓存不再重复联网；`progress.json` 保存 `chapters` 子集，重启续传恢复所选章节
 - [x] **回归**：新增 `tests/test_cache_audit_v238.py`（7 项 ALL PASS）
+- [x] **直读语音缓存提速**：`_EdgePrefetch` 多线程并发预取、按句序入队；新增 `_SynthBudget` 总线程预算，直读预取与整本缓存共用下载管理器「总线程数」设置并动态分配（预取高优先级、整本缓存用空闲线程），修改即时生效
+- [x] **回归**：`tests/test_cache_audit_v238.py` 扩到 13 项 ALL PASS
 
 ### v2.3.7（2026-12-20 归档）：阅读区右键菜单增加上一章 / 下一章
 

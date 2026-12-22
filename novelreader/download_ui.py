@@ -152,7 +152,7 @@ class DownloadMixin:
 
         wk = tk.Frame(win)
         wk.pack(fill="x", padx=12, pady=(2, 0))
-        tk.Label(wk, text=_T("并发下载线程："), font=("微软雅黑", 9)).pack(side="left")
+        tk.Label(wk, text=_T("总线程数："), font=("微软雅黑", 9)).pack(side="left")
         self._cache_workers_var = tk.StringVar(
             value=str(self.storage.get_setting("tts_cache_workers", 6)))
         wbox = ttk.Combobox(
@@ -162,7 +162,7 @@ class DownloadMixin:
         wbox.pack(side="left")
         wbox.bind("<<ComboboxSelected>>", lambda e: self._cache_workers_save())
         tk.Label(
-            wk, text=_T("线程越多下载越快；超过 6 易被微软限流，失败重试反而更慢。"),
+            wk, text=_T("直接朗读预取与整本缓存共用这个总线程数，自动动态分配；超过 6 易被微软限流。"),
             fg="#b00020", font=("微软雅黑", 8),
         ).pack(side="left", padx=8)
 
@@ -652,7 +652,7 @@ class DownloadMixin:
         if ci < self._cache_lb.size():
             self._cache_lb.selection_set(ci, "end")
     def _cache_workers_save(self):
-        """保存并发线程数设置并立即生效。"""
+        """保存合成总线程数设置并立即生效（直读预取与整本缓存动态共用）。"""
         try:
             v = int(self._cache_workers_var.get())
         except Exception:

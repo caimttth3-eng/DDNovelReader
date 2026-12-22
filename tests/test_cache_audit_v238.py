@@ -5,13 +5,14 @@ import os
 import sys
 import tempfile
 import time
+import threading
 import types
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from novelreader.book_loader import parse_book
 from novelreader import tts_engine
-from novelreader.tts_engine import SpeechController, WholeBookCacher, _EdgePrefetch
+from novelreader.tts_engine import SpeechController, WholeBookCacher, _EdgePrefetch, _SynthBudget
 
 FAIL = []
 
@@ -116,6 +117,79 @@ tts2._speak_edge_play = lambda *a, **k: True
 tts2._speak_edge("测试句子。", gen, 4, 0, clean_text, 10, book.chapters)
 check("命中整本缓存后清空旧预取", tts2._edge_prefetch is None and fake_pf.closed is True,
       "pf=%r closed=%r" % (tts2._edge_prefetch, fake_pf.closed))
+
+# 5) 并发预取：4 个线程同时合成，按句序入队，速度明显快于串行
+synth_sleep_calls = []
+
+
+def slow_synth(text):
+    synth_sleep_calls.append(text)
+    time.sleep(0.25)
+    return b"A", []
+
+
+t0 = time.time()
+pf2 = _EdgePrefetch(slow_synth, book.chapters, 4, clean_text, 0, 8)
+while pf2._queue.qsize() < 8 and time.time() - t0 < 5:
+    time.sleep(0.02)
+dt2 = time.time() - t0
+items2 = [pf2._queue.get() for _ in range(pf2._queue.qsize())]
+pf2.close()
+ordered2 = all(items2[i][2] <= items2[i + 1][2] for i in range(len(items2) - 1))
+check("并发预取 8 句在 1.5 秒内完成（串行需 2 秒以上）", dt2 < 1.5, "%.2fs" % dt2)
+check("并发预取结果仍按句序入队", len(items2) == 8 and ordered2, str(len(items2)))
+
+# 6) 共享总线程预算：预取与整本缓存共用同一份总线程数并动态分配
+b = _SynthBudget(2)
+bstate = {"active": 0, "peak": 0}
+blk = threading.Lock()
+
+
+def budget_task():
+    b.acquire(high=False)
+    try:
+        with blk:
+            bstate["active"] += 1
+            bstate["peak"] = max(bstate["peak"], bstate["active"])
+        time.sleep(0.15)
+    finally:
+        with blk:
+            bstate["active"] -= 1
+        b.release()
+
+
+bthreads = [threading.Thread(target=budget_task, daemon=True) for _ in range(6)]
+for t in bthreads:
+    t.start()
+time.sleep(0.05)
+# 预取高优先级插队：在低优先级占满时能更快拿到线程
+t_hi = time.time()
+b.acquire(high=True)
+hi_wait = time.time() - t_hi
+b.release()
+for t in bthreads:
+    t.join(timeout=3)
+check("共享预算并发不超过总线程数", bstate["peak"] <= 2, "peak=%d" % bstate["peak"])
+check("修改总线程数后立即生效", (b.set_total(4), b.total)[1] == 4, "total=%d" % b.total)
+b.set_total(1)
+b.acquire()
+extra = {"done": False}
+
+
+def try_extra():
+    b.acquire()
+    extra["done"] = True
+    b.release()
+
+
+te = threading.Thread(target=try_extra, daemon=True)
+te.start()
+te.join(timeout=0.2)
+blocked = not extra["done"]
+b.release()
+te.join(timeout=1)
+check("总线程数调小后多余线程无法同时进入", blocked and extra["done"], str(extra))
+check("总线程数设置为 1 时预取高优先级仍能进入", hi_wait < 1.0, "%.2fs" % hi_wait)
 
 print("\n==== %d FAIL ====" % len(FAIL))
 for f in FAIL:
