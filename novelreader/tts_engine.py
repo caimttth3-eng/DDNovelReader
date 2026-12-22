@@ -23,6 +23,7 @@ from collections import deque
 import re
 import tempfile
 import threading
+import unicodedata
 import urllib.parse
 import urllib.request
 import time
@@ -156,6 +157,78 @@ EDGE_VOICES_KO = [
 _CLOSERS = "”’\"')）]】}》〉」』"
 
 
+def _has_speakable_chars(text):
+    """是否含至少一个可朗读的字母/数字/汉字/假名等（排除纯标点、符号、私用区）。"""
+    for ch in str(text or ""):
+        if unicodedata.category(ch)[0] in ("L", "N"):
+            return True
+    return False
+
+
+def _has_kana(text):
+    for ch in str(text or ""):
+        o = ord(ch)
+        if 0x3040 <= o <= 0x30FF or 0x31F0 <= o <= 0x31FF:
+            return True
+    return False
+
+
+def _tts_task_speakable(text, voice="", is_external=False):
+    """该句是否属于会进入 Edge 缓存的有效朗读任务。
+
+    - 纯标点/符号/颜文字句（如 `“？”`、`。`）Edge 必然返回 NoAudioReceived，跳过不算缺失；
+    - 中文 Edge 音色不能合成假名，含日文假名的句子同样跳过，避免永远报缺失。
+    """
+    if not _has_speakable_chars(text):
+        return False
+    if not is_external and voice and str(voice).lower().startswith("zh-") and _has_kana(text):
+        return False
+    return True
+
+
+def build_chapter_tts_tasks(ci, ch, voice="", is_external=False):
+    """构建单章朗读任务列表 [(ci, orig_off, text)]。"""
+    out = []
+    if ch is None:
+        return out
+    clean_text, cmap = ch.tts_content()
+    orig_len = len(ch.content)
+    clean_off = 0
+    for text in split_sentences(clean_text):
+        if not text:
+            continue
+        start = clean_text.find(text, clean_off)
+        if start < 0:
+            start = clean_off
+        clean_off = start + len(text)
+        if not _tts_task_speakable(text, voice, is_external):
+            continue
+        out.append((int(ci), clean_to_orig(cmap, start, orig_len), text))
+    return out
+
+
+def build_tts_tasks(book, voice="", is_external=False, chapter_indices=None):
+    """按章节顺序构建整本缓存/验证补全/章节合并共用的任务列表 [(ci, orig_off, text)]。"""
+    tasks = []
+    if not book:
+        return tasks
+    for ci, ch in enumerate(book.chapters):
+        if chapter_indices is not None and ci not in chapter_indices:
+            continue
+        tasks.extend(build_chapter_tts_tasks(ci, ch, voice, is_external))
+    return tasks
+
+
+def voice_display_name(voice):
+    """音色内部 ID → 界面显示名（如 zh-CN-XiaoxiaoNeural → 晓晓·女声·温柔）。"""
+    v = str(voice or "").strip()
+    for table in (EDGE_VOICES, EDGE_VOICES_EN, EDGE_VOICES_JA, EDGE_VOICES_KO):
+        for vid, label in table:
+            if vid == v:
+                return label
+    return v or "TTS"
+
+
 def split_sentences(text):
     """把正文切成朗读用的小句：优先按句末标点，长句按逗号/换行二次切分。"""
     parts = _SENT_END.split(text)
@@ -180,7 +253,7 @@ def split_sentences(text):
             p = p[k:].strip()
         if p:
             merged.append(p)
-    return merged
+    return [p for p in merged if _has_speakable_chars(p)]
 
 
 def _hard_split(s):
@@ -607,7 +680,7 @@ class _EdgePrefetch:
         content = self._content
         off = self._next_off
         while not self._stopped.is_set():
-            text, nxt, _ = SpeechController._next_chunk(content, off)
+            text, nxt, sent_start = SpeechController._next_chunk(content, off)
             if not text or nxt <= off:
                 if ci + 1 < len(self._chapters):
                     ci += 1
@@ -616,7 +689,7 @@ class _EdgePrefetch:
                     self._written_ci = ci
                     continue
                 return
-            start = off
+            start = off + sent_start
             off = nxt
             self._written_off = nxt
             self._written_ci = ci
@@ -862,26 +935,9 @@ class WholeBookCacher:
                 pass
 
     def _build_tasks(self):
-        for ci, ch in enumerate(self._book.chapters):
-            if self._chapter_indices is not None and ci not in self._chapter_indices:
-                continue
-            # 与朗读侧一致：在「纯净文本」上切句合成（去连续标点/空白/颜文字），
-            # 文件仍按「原文偏移」命名，保证朗读时缓存可命中。
-            clean_text, cmap = ch.tts_content()
-            orig_len = len(ch.content)
-            # 一次性切分整章全部句子（O(n)），避免逐句调用 _next_chunk
-            # 导致的对剩余文本反复切片（O(n²)，百万字书会卡几十秒）。
-            # _next_chunk 的切分规则与 split_sentences 完全一致，结果可互相命中。
-            clean_off = 0
-            for text in split_sentences(clean_text):
-                if not text:
-                    continue
-                start = clean_text.find(text, clean_off)
-                if start < 0:
-                    start = clean_off
-                orig_off = clean_to_orig(cmap, start, orig_len)
-                self._tasks.append((ci, orig_off, text))
-                clean_off = start + len(text)
+        # 与朗读侧/验证侧共用同一套切句、偏移与可朗读过滤规则
+        self._tasks.extend(build_tts_tasks(
+            self._book, self._voice, self._is_external, self._chapter_indices))
 
     def _build_tasks_bg(self):
         """后台构建任务列表（逐章切句），完成后置 build_ready 信号。"""
@@ -1214,6 +1270,8 @@ class SpeechController:
         # 整本语音缓存：按 book_id 管理，每本书独立缓存器，互不阻塞（支持多书同时缓存）
         self._book_cachers = {}
         self._book_cachers_lock = threading.Lock()
+        self._chapter_mergers = {}  # bid -> ChapterAudioMerger
+        self._chapter_mergers_lock = threading.Lock()
         # 音频缓存大小索引（避免反复遍历数万细碎 mp3 文件）
         self._size_entries = None   # 懒加载：{key: {"size","t"}}
         self._size_dirty = False
@@ -1752,20 +1810,7 @@ class SpeechController:
         root = os.path.join(self._tts_cache_dir, self._ensure_cache_key(bid, book),
                             _sanitize_name(voice), rate_dir_key(rate))
         # 与 WholeBookCacher._build_tasks 完全一致的任务构建（同一套切分/偏移规则）
-        tasks = []
-        for ci, ch in enumerate(book.chapters):
-            clean_text, cmap = ch.tts_content()
-            orig_len = len(ch.content)
-            clean_off = 0
-            for text in split_sentences(clean_text):
-                if not text:
-                    continue
-                start = clean_text.find(text, clean_off)
-                if start < 0:
-                    start = clean_off
-                orig_off = clean_to_orig(cmap, start, orig_len)
-                tasks.append((ci, orig_off, text))
-                clean_off = start + len(text)
+        tasks = build_tts_tasks(book, voice, False)
         missing = []
         ch_counts = {}
         for ci, off, text in tasks:
@@ -1834,6 +1879,17 @@ class SpeechController:
             return cacher.status()
         return None
 
+    def reset_book_cache_for_edit(self, book_id=None):
+        """校对保存时停掉并移除当前整本缓存器，避免继续用旧任务偏移下载。"""
+        bid = str(book_id or self._book_id or "book")
+        with self._book_cachers_lock:
+            cacher = self._book_cachers.pop(bid, None)
+        if cacher is not None:
+            try:
+                cacher.cancel()
+            except Exception:
+                pass
+
     def pause_all_book_cache(self):
         """关闭程序时暂停所有正在进行的缓存，保留进度供下次续传。"""
         with self._book_cachers_lock:
@@ -1853,6 +1909,189 @@ class SpeechController:
     def book_cache_disk_used(self, book_id=None):
         """当前书籍音频缓存占用字节数（读大小索引，不扫盘）。"""
         return self.tts_cache_size(book_id)
+
+    # ---------- 章节音频合并（整本缓存 100% 后按章拼成 mp3） ----------
+    def _merger_for(self, book_id):
+        with self._chapter_mergers_lock:
+            return self._chapter_mergers.get(str(book_id or "book"))
+
+    def chapter_merge_status(self, book_id):
+        m = self._merger_for(book_id)
+        return m.status() if m is not None else None
+
+    def start_chapter_merge(self, book, book_id, out_dir, prefix, mode="chapters"):
+        if self._backend != "edge":
+            return {"state": "unsupported"}
+        if not self._tts_cache_dir or not book or not book.chapters:
+            return {"state": "unavailable"}
+        from .chapter_merger import ChapterAudioMerger, sanitize_merge_prefix
+        bid = str(book_id or "book")
+        mode = "whole" if str(mode).lower() == "whole" else "chapters"
+        _norm_prefix = sanitize_merge_prefix(prefix, getattr(book, "title", "chapter"))
+        with self._cv:
+            voice = self._edge_voice
+            rate = int(self._rate)
+        with self._chapter_mergers_lock:
+            old = self._chapter_mergers.get(bid)
+            if old is not None:
+                st = old.status()
+                if st["state"] in ("preparing", "merging", "paused"):
+                    same = (os.path.abspath(os.path.expanduser(out_dir or ".")) == st.get("out_dir")
+                            and _norm_prefix == st.get("prefix")
+                            and mode == st.get("mode"))
+                    if same:
+                        if st["state"] == "paused":
+                            old.resume()
+                        return old.status()
+                    old.cancel()
+            m = ChapterAudioMerger(
+                book, bid, self._tts_cache_dir, self._ensure_cache_key(bid, book),
+                voice, rate, out_dir, prefix, mode=mode,
+                title=getattr(book, "title", "") or "",
+                artist=voice_display_name(voice))
+            self._chapter_mergers[bid] = m
+        return m.start()
+
+    def pause_chapter_merge(self, book_id):
+        m = self._merger_for(book_id)
+        return m.pause() if m is not None else None
+
+    def resume_chapter_merge(self, book_id):
+        m = self._merger_for(book_id)
+        return m.resume() if m is not None else None
+
+    def cancel_chapter_merge(self, book_id):
+        m = self._merger_for(book_id)
+        if m is not None:
+            m.cancel()
+            return m.status()
+        return None
+
+    # ---------- 校对后 TTS 缓存重匹配 / 刷新 ----------
+    def _tts_dir_info(self, book, bid, voice=None, rate=None, is_external=None):
+        with self._cv:
+            if is_external is None:
+                is_external = (self._backend == "external")
+            if voice is None:
+                voice = self._external_voice if is_external else self._edge_voice
+            if rate is None:
+                rate = int(self._rate)
+        key = self._ensure_cache_key(bid, book)
+        _vdir = (hashlib.md5(voice.encode("utf-8")).hexdigest()[:16]
+                 if is_external else _sanitize_name(voice))
+        d = os.path.join(self._tts_cache_dir or "", key, _vdir, rate_dir_key(rate))
+        return d, key, voice, int(rate)
+
+    def remap_proofread_chapter(self, book, book_id, ci, old_chapter):
+        """校对保存后，把未修改句子的缓存 mp3 从旧偏移挪到新偏移；修改/新增句子留空待重下。"""
+        try:
+            bid = str(book_id or book and self._book_id or "book")
+            if not self._tts_cache_dir or not book or old_chapter is None:
+                return
+            d, _key, voice, rate = self._tts_dir_info(book, bid)
+            is_ext = (self._backend == "external")
+            old_tasks = build_chapter_tts_tasks(ci, old_chapter, voice, is_ext)
+            new_tasks = build_chapter_tts_tasks(ci, book.chapters[ci], voice, is_ext)
+            by_text = {}
+            for _ci, off, text in old_tasks:
+                by_text.setdefault(text, []).append(off)
+            used_old = set()
+            for _ci, off, text in new_tasks:
+                offs = by_text.get(text)
+                if not offs:
+                    continue
+                o_off = offs.pop(0)
+                used_old.add(o_off)
+                if int(o_off) == int(off):
+                    continue
+                old_p = os.path.join(d, "%04d_%08d.mp3" % (int(ci), int(o_off)))
+                new_p = os.path.join(d, "%04d_%08d.mp3" % (int(ci), int(off)))
+                if not (os.path.isfile(old_p) and os.path.getsize(old_p) > 0):
+                    continue
+                try:
+                    if os.path.isfile(new_p) and os.path.getsize(new_p) > 0:
+                        os.remove(old_p)
+                    else:
+                        os.replace(old_p, new_p)
+                    for ext in (".mp3", ".words.json"):
+                        op = os.path.join(d, "%04d_%08d%s" % (int(ci), int(o_off), ext))
+                        np_ = os.path.join(d, "%04d_%08d%s" % (int(ci), int(off), ext))
+                        if os.path.isfile(op) and not os.path.exists(np_):
+                            os.replace(op, np_)
+                except Exception:
+                    pass
+            # 清理本章不再对应的旧缓存（含原地改字但偏移不变的旧音频）
+            for _ci, off, _text in old_tasks:
+                if off in used_old:
+                    continue
+                for ext in (".mp3", ".words.json"):
+                    p = os.path.join(d, "%04d_%08d%s" % (int(ci), int(off), ext))
+                    try:
+                        if os.path.exists(p):
+                            os.remove(p)
+                    except Exception:
+                        pass
+        except Exception:
+            pass
+
+    def refresh_tts_tasks(self, book, book_id, cancel_active=True):
+        """刷新 TTS 任务与进度（不自动下载）：已命中保留，改过/新增的句子计为待生成。"""
+        if not self._tts_cache_dir or not book or not book.chapters:
+            return {"state": "unavailable"}
+        bid = str(book_id or "book")
+        d, key, voice, rate = self._tts_dir_info(book, bid)
+        is_ext = (self._backend == "external")
+        # 停掉并移除旧的活跃缓存器，避免用旧任务列表继续跑；
+        # 后台刷新（cancel_active=False）若发现用户已启动新缓存，不打断也不覆盖其进度。
+        with self._book_cachers_lock:
+            old = self._book_cachers.get(bid)
+            if old is not None:
+                if not cancel_active:
+                    try:
+                        return old.status()
+                    except Exception:
+                        return {"state": "skipped", "total": 0, "done": 0, "missing": 0}
+                try:
+                    old.cancel()
+                except Exception:
+                    pass
+                self._book_cachers.pop(bid, None)
+        tasks = build_tts_tasks(book, voice, is_ext)
+        completed = []
+        for i, (ci, off, _text) in enumerate(tasks):
+            p = os.path.join(d, "%04d_%08d.mp3" % (int(ci), int(off)))
+            try:
+                if os.path.isfile(p) and os.path.getsize(p) > 0:
+                    completed.append(i)
+            except Exception:
+                pass
+        total = len(tasks)
+        done = len(completed)
+        state = "done" if total and done >= total else "paused"
+        if not cancel_active:
+            with self._book_cachers_lock:
+                active = self._book_cachers.get(bid)
+            if active is not None:
+                try:
+                    return active.status()
+                except Exception:
+                    return {"state": "skipped", "total": total, "done": done, "missing": total - done}
+        try:
+            os.makedirs(d, exist_ok=True)
+            data = {
+                "book_id": key, "bookId": key, "voice": voice,
+                "rate": rate_dir_key(rate), "total": total, "done": done,
+                "completed": completed, "chapters": None, "state": state,
+                "updated_at": time.time(),
+            }
+            tmp = os.path.join(d, "progress.json") + ".tmp"
+            with open(tmp, "w", encoding="utf-8") as f:
+                json.dump(data, f, ensure_ascii=False)
+            os.replace(tmp, os.path.join(d, "progress.json"))
+        except Exception:
+            pass
+        return {"state": state, "total": total, "done": done,
+                "missing": total - done}
     # ---------- 音频缓存大小索引（避免反复遍历数万细碎 mp3） ----------
     def _tts_size_load(self):
         with self._size_lock:
@@ -2089,10 +2328,13 @@ class SpeechController:
                 total = 0
                 cached = 0
                 while clean_off < len(clean_text):
-                    text, nxt, _ = SpeechController._next_chunk(clean_text, clean_off)
+                    text, nxt, sent_start = SpeechController._next_chunk(clean_text, clean_off)
                     if not text or nxt <= clean_off:
                         break
-                    orig_off = clean_to_orig(cmap, clean_off, orig_len)
+                    if not _tts_task_speakable(text, voice):
+                        clean_off = nxt
+                        continue
+                    orig_off = clean_to_orig(cmap, clean_off + sent_start, orig_len)
                     total += 1
                     p = os.path.join(d, f"{int(ci):04d}_{int(orig_off):08d}.mp3")
                     if os.path.exists(p) and os.path.getsize(p) > 0:

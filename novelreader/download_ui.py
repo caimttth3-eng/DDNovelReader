@@ -141,14 +141,20 @@ class DownloadMixin:
 
         ops = tk.Frame(win)
         ops.pack(fill="x", padx=12, pady=6)
-        self._cache_mgr_play_btn = tk.Button(ops, text=_T("▶ 开始/继续"), width=12, command=self._cache_mgr_start)
+        row1 = tk.Frame(ops)
+        row1.pack(fill="x")
+        self._cache_mgr_play_btn = tk.Button(row1, text=_T("▶ 开始/继续"), width=13, command=self._cache_mgr_start)
         self._cache_mgr_play_btn.pack(side="left")
-        self._cache_mgr_stop_btn = tk.Button(ops, text=_T("停止"), width=8, command=self._cache_mgr_stop, state="disabled")
-        self._cache_mgr_stop_btn.pack(side="left", padx=4)
-        tk.Button(ops, text=_T("章节选择…"), width=13, command=self._cache_mgr_open_selected).pack(side="left", padx=4)
-        tk.Button(ops, text=_T("验证补全"), width=9, command=self._cache_mgr_verify).pack(side="left", padx=4)
-        tk.Button(ops, text=_T(_T("删除音频缓存")), width=12, command=self._cache_mgr_delete_audio).pack(side="left", padx=4)
-        tk.Button(ops, text=_T("关闭"), width=8, command=win.destroy).pack(side="right")
+        self._cache_mgr_stop_btn = tk.Button(row1, text=_T("停止"), width=8, command=self._cache_mgr_stop, state="disabled")
+        self._cache_mgr_stop_btn.pack(side="left", padx=(6, 0))
+        tk.Button(row1, text=_T("章节选择…"), width=12, command=self._cache_mgr_open_selected).pack(side="left", padx=(6, 0))
+        tk.Button(row1, text=_T("验证补全"), width=10, command=self._cache_mgr_verify).pack(side="left", padx=(6, 0))
+        row2 = tk.Frame(ops)
+        row2.pack(fill="x", pady=(6, 0))
+        self._cache_merge_btn = tk.Button(row2, text=_T("合并音频"), width=12, command=self._cache_mgr_merge_choose, state="disabled")
+        self._cache_merge_btn.pack(side="left")
+        tk.Button(row2, text=_T("删除音频缓存"), width=14, command=self._cache_mgr_delete_audio).pack(side="left", padx=(6, 0))
+        tk.Button(row2, text=_T("关闭"), width=8, command=win.destroy).pack(side="right")
 
         wk = tk.Frame(win)
         wk.pack(fill="x", padx=12, pady=(2, 0))
@@ -226,7 +232,7 @@ class DownloadMixin:
         if st and st.get("total"):
             d, t = st["done"], st["total"]
             pct = (d / t * 100) if t else 0
-            prog_s = f"{self._cache_bar_str(pct)} {pct:.0f}% · {d}/{t}"
+            prog_s = f"{pct:.0f}% {self._cache_bar_str(pct)} · {d}/{t}"
         else:
             size0 = self.tts.tts_cache_size(bid)
             prog_s = _T("已缓存 {size}").format(size=self._format_bytes(size0)) if size0 else "-"
@@ -350,12 +356,26 @@ class DownloadMixin:
             return bool(st and st["state"] == "done")
         except Exception:
             return False
+    def _cache_mgr_is_fully_cached(self, bid):
+        """整本缓存是否 100% 完成（运行中状态或重启后的历史进度都算）。"""
+        try:
+            st = self.tts.book_cache_status(bid) or self.tts.book_cache_history(bid)
+            if not st:
+                return False
+            total = int(st.get("total", 0) or 0)
+            done = int(st.get("done", 0) or 0)
+            return total > 0 and done >= total and st.get("state") in ("done", "paused")
+        except Exception:
+            return False
     def _cache_mgr_update_ops_btn(self):
-        """智能播放键 + 停止键状态刷新（自动检测选中任务状态）。"""
+        """智能播放键 + 停止键 + 章节音频按钮状态刷新（自动检测选中任务状态）。"""
         try:
             bids = self._cache_mgr_selected_bids()
             play = self._cache_mgr_play_btn
             stop = self._cache_mgr_stop_btn
+            mbtn = getattr(self, "_cache_merge_btn", None)
+            if mbtn is not None:
+                mbtn.configure(state="normal" if (len(bids) == 1 and self._cache_mgr_is_fully_cached(bids[0])) else "disabled")
             if not bids:
                 play.configure(text=_T("▶ 开始/继续"), command=self._cache_mgr_start, state="disabled")
                 stop.configure(state="disabled")
@@ -481,6 +501,192 @@ class DownloadMixin:
         except Exception:
             pass
 
+    def _cache_mgr_merge_choose(self):
+        """点击「合并音频」后先选择：单张合并 / 整本合并。"""
+        bids = self._cache_mgr_selected_bids()
+        if len(bids) != 1:
+            messagebox.showinfo(_T("提示"), _T("请先选择一本整本缓存 100% 完成的书"), parent=self._cache_dlg)
+            return
+        if not self._cache_mgr_is_fully_cached(bids[0]):
+            messagebox.showinfo(_T("提示"), _T("只有整本缓存 100% 完成的书才能生成章节音频"), parent=self._cache_dlg)
+            return
+        dlg = tk.Toplevel(self._cache_dlg)
+        dlg.title(_T("合并音频"))
+        dlg.geometry("320x150")
+        dlg.resizable(False, False)
+        dlg.transient(self._cache_dlg)
+        self._center_window(dlg)
+        tk.Label(dlg, text=_T("请选择合并方式"), font=("微软雅黑", 10)).pack(pady=(18, 12))
+        row = tk.Frame(dlg)
+        row.pack()
+        def pick(mode):
+            try:
+                dlg.destroy()
+            except Exception:
+                pass
+            self._cache_mgr_merge_open(mode)
+        tk.Button(row, text=_T("单张合并"), width=12, command=lambda: pick("chapters")).pack(side="left", padx=8)
+        tk.Button(row, text=_T("整本合并"), width=12, command=lambda: pick("whole")).pack(side="left", padx=8)
+        tk.Button(dlg, text=_T("取消"), width=10, command=dlg.destroy).pack(pady=(14, 8))
+
+    # ---------- 章节音频合并（把已 100% 缓存的逐句 mp3 按章合并） ----------
+    def _cache_mgr_merge_open(self, mode="chapters"):
+        mode = "whole" if str(mode).lower() == "whole" else "chapters"
+        bids = self._cache_mgr_selected_bids()
+        if len(bids) != 1:
+            messagebox.showinfo(_T("提示"), _T("请先选择一本整本缓存 100% 完成的书"), parent=self._cache_dlg)
+            return
+        bid = bids[0]
+        if not self._cache_mgr_is_fully_cached(bid):
+            messagebox.showinfo(_T("提示"), _T("只有整本缓存 100% 完成的书才能生成章节音频"), parent=self._cache_dlg)
+            return
+        meta = self.storage.get_book(bid) or {}
+        default_title = meta.get("title") or ""
+        if bid == self.current_bid and self.book is not None:
+            default_title = default_title or self.book.title
+        if not default_title:
+            default_title = os.path.splitext(os.path.basename(meta.get("path", "") or ""))[0]
+        default_out = self.storage.get_setting("merge_output_dir", "") or os.path.join(
+            os.path.expanduser("~"), "DDNovelReader", "merged")
+
+        win = tk.Toplevel(self.root)
+        win.title(_T("整本合并") if mode == "whole" else _T("单张合并"))
+        win.geometry("640x360")
+        win.resizable(False, False)
+        win.transient(self.root)
+        self._center_window(win)
+
+        desc = _T("把已缓存好的语音全书合并为一个 mp3 文件。") if mode == "whole" else _T("把已缓存好的语音按章节合并为每章一个 mp3 文件。")
+        tk.Label(win, text=desc, anchor="w", font=("微软雅黑", 9)).pack(fill="x", padx=14, pady=(12, 6))
+
+        row1 = tk.Frame(win)
+        row1.pack(fill="x", padx=14, pady=4)
+        tk.Label(row1, text=_T("输出目录："), width=10, anchor="w").pack(side="left")
+        out_var = tk.StringVar(value=default_out)
+        tk.Entry(row1, textvariable=out_var).pack(side="left", fill="x", expand=True)
+
+        def browse():
+            d = filedialog.askdirectory(initialdir=out_var.get() or os.path.expanduser("~"), parent=win)
+            if d:
+                out_var.set(d)
+
+        tk.Button(row1, text=_T("浏览…"), width=7, command=browse).pack(side="left", padx=(6, 0))
+
+        row2 = tk.Frame(win)
+        row2.pack(fill="x", padx=14, pady=4)
+        tk.Label(row2, text=_T("文件名前缀："), width=10, anchor="w").pack(side="left")
+        prefix_var = tk.StringVar(value=default_title)
+        tk.Entry(row2, textvariable=prefix_var).pack(side="left", fill="x", expand=True)
+
+        hint = _T("默认使用书名，可自行修改；输出文件名为「前缀.mp3」。") if mode == "whole" else _T("默认使用书名，可自行修改；输出文件名为「前缀_章号.mp3」。")
+        tk.Label(win, text=hint, anchor="w", fg="#666666", font=("微软雅黑", 8)).pack(fill="x", padx=14)
+
+        status_var = tk.StringVar(value=_T("尚未开始"))
+        tk.Label(win, textvariable=status_var, anchor="w", justify="left", wraplength=600,
+                 fg="#1a6bbd", font=("微软雅黑", 9)).pack(fill="x", padx=14, pady=(10, 2))
+        bar = ttk.Progressbar(win, maximum=100, value=0)
+        bar.pack(fill="x", padx=14, pady=4)
+
+        btns = tk.Frame(win)
+        btns.pack(fill="x", padx=14, pady=(10, 12))
+        start_btn = tk.Button(btns, text=_T("开始合并"), width=12)
+        pause_btn = tk.Button(btns, text=_T("暂停"), width=10, state="disabled")
+        close_btn = tk.Button(btns, text=_T("关闭"), width=8)
+        start_btn.pack(side="left", padx=(0, 6))
+        pause_btn.pack(side="left", padx=6)
+        close_btn.pack(side="right")
+
+        def on_start():
+            out_dir = out_var.get().strip()
+            prefix = prefix_var.get().strip() or default_title
+            if not out_dir:
+                messagebox.showinfo(_T("提示"), _T("请先选择输出目录"), parent=win)
+                return
+            if not prefix:
+                messagebox.showinfo(_T("提示"), _T("请填写文件名前缀"), parent=win)
+                return
+            self.storage.set_setting("merge_output_dir", out_dir)
+            start_btn.configure(state="disabled")
+            status_var.set(_T("准备中…"))
+
+            def worker():
+                try:
+                    if bid == self.current_bid and self.book is not None:
+                        book = self.book
+                    elif bid in self._cache:
+                        book = self._cache[bid]
+                    else:
+                        book = self._load_book(meta.get("path", ""))
+                    self.tts.start_chapter_merge(book, bid, out_dir, prefix, mode=mode)
+                except Exception as e:
+                    self.root.after(0, lambda e=e: status_var.set(_T("启动失败：{e}").format(e=e)))
+                    self.root.after(0, lambda: start_btn.configure(state="normal"))
+
+            threading.Thread(target=worker, daemon=True).start()
+
+        def on_pause():
+            self.tts.pause_chapter_merge(bid)
+
+        def on_close():
+            try:
+                win.destroy()
+            except Exception:
+                pass
+
+        start_btn.configure(command=on_start)
+        pause_btn.configure(command=on_pause)
+        close_btn.configure(command=on_close)
+
+        def tick():
+            if not win.winfo_exists():
+                return
+            st = self.tts.chapter_merge_status(bid)
+            if st:
+                state = st.get("state", "idle")
+                done = int(st.get("done", 0) or 0)
+                total = int(st.get("total", 0) or 0)
+                cur = int(st.get("current", -1) or -1)
+                bar.configure(value=(100.0 * done / total) if total else 0)
+                if state in ("preparing", "idle"):
+                    status_var.set(_T("准备中…"))
+                    start_btn.configure(state="disabled")
+                    pause_btn.configure(state="disabled")
+                elif state == "merging":
+                    unit = _T("句") if mode == "whole" else _T("章")
+                    txt = _T("合并中：{done}/{total} ").format(done=done, total=total) + unit
+                    if cur >= 0:
+                        txt += _T("（当前第 {n} 章）").format(n=cur + 1)
+                    status_var.set(txt)
+                    start_btn.configure(state="disabled")
+                    pause_btn.configure(state="normal")
+                elif state == "paused":
+                    unit = _T("句") if mode == "whole" else _T("章")
+                    status_var.set(_T("已暂停：{done}/{total} ").format(done=done, total=total) + unit + _T("，可点「继续合并」或关闭后下次继续"))
+                    start_btn.configure(text=_T("继续合并"), state="normal")
+                    pause_btn.configure(state="disabled")
+                elif state == "done":
+                    if mode == "whole":
+                        status_var.set(_T("已完成：输出文件：{d}").format(d=st.get("out_path", "")))
+                    else:
+                        status_var.set(_T("已完成：共 {total} 章，输出目录：{d}").format(total=total, d=st.get("out_dir", "")))
+                    start_btn.configure(text=_T("已完成"), state="disabled")
+                    pause_btn.configure(state="disabled")
+                elif state == "incomplete":
+                    status_var.set(st.get("message") or _T("缓存不完整，请先补全缺失章节"))
+                    start_btn.configure(state="normal")
+                    pause_btn.configure(state="disabled")
+                elif state == "error":
+                    status_var.set(_T("合并失败：{m}").format(m=st.get("message", "")))
+                    start_btn.configure(state="normal")
+                    pause_btn.configure(state="disabled")
+                elif state == "cancelled":
+                    status_var.set(_T("已取消"))
+                    start_btn.configure(state="normal")
+                    pause_btn.configure(state="disabled")
+            win.after(400, tick)
+
+        tick()
+
     def _cache_mgr_delete_audio(self):
         bids = self._cache_mgr_selected_bids()
         if not bids:
@@ -509,8 +715,14 @@ class DownloadMixin:
         except Exception:
             pass
         m = tk.Menu(self._cache_dlg, tearoff=0)
-        m.add_command(label=_T("打开该书缓存…"), command=self._cache_mgr_open_selected)
-        m.add_command(label=_T(_T("删除音频缓存")), command=self._cache_mgr_delete_audio)
+        m.add_command(label=_T("▶ 开始/继续"), command=self._cache_mgr_start)
+        m.add_command(label=_T("停止"), command=self._cache_mgr_stop)
+        m.add_command(label=_T("章节选择…"), command=self._cache_mgr_open_selected)
+        m.add_command(label=_T("验证补全"), command=self._cache_mgr_verify)
+        m.add_command(label=_T("合并音频"), command=self._cache_mgr_merge_choose)
+        m.add_command(label=_T("删除音频缓存"), command=self._cache_mgr_delete_audio)
+        m.add_separator()
+        m.add_command(label=_T("关闭"), command=self._cache_dlg.destroy)
         try:
             m.tk_popup(event.x_root, event.y_root)
         finally:

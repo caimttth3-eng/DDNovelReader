@@ -5,6 +5,12 @@
 
 ## 已实装（勾选留档）
 
+### v2.4.0（2026-12-23 归档）：整本缓存合并音频、校对模式与缓存交互完善
+- [x] **合并音频**：整本缓存 100% 完成后点「合并音频」选择单张合并（每章一个 mp3）或整本合并（全书一个大 mp3）；输出目录和前缀可自定义，支持暂停与关闭后续做，mp3 写入书名和 TTS 语音名标签（`chapter_merger.py` + `download_ui.py`）
+- [x] **校对模式**：阅读区右键进入，可修改正文并高亮非中文字符，支持文本光标、`Ctrl+F / Ctrl+H` 内嵌查找替换、区分大小写与 `Ctrl+Z` 整组撤销；保存退出后台刷新 TTS，只重算改动句子；书架右键导出已校对 TXT
+- [x] **缓存与快捷键**：整本缓存按钮改为两行排列并补进右键菜单；阅读区右键新增「刷新TTS」；新增 Home / End 跳章节首尾；修复「验证补全」误报纯符号、假名等句子缺失
+- [x] **回归**：`tests/test_v240_chapter_merge.py`、`test_v240_proofread_and_refresh.py`、`test_v240_proofread_find_replace.py`、`test_v240_home_end.py`、`test_cache_missing_speakable.py` 全部 PASS
+
 ### v2.3.8（2026-12-22 归档）：修复整本缓存「从本章起」退回缓存整本
 
 - [x] **章节起点改为跟随列表选择**：`download_ui.py` 章节选择弹窗记录 `_cache_from_anchor`（当前书默认当前阅读章，否则 0），Listbox 绑定 `<<ListboxSelect>>` 更新锚点；「从本章起」按钮改走 `_cache_select_from_anchor()`，不再使用弹窗创建时捕获的固定 `cur`

@@ -6,6 +6,15 @@ APP_NAME = "多多朗读"
 # 最新版本在前。每次发版时在此追加新条目，并同步更新 novelreader/__init__.py 的 __version__。
 VERSION_HISTORY = [
     {
+        "version": "2.4.0",
+        "date": "2026-12-23",
+        "changes": [
+            "整本缓存完成后可「合并音频」，按章或整本输出 mp3，支持暂停续做、自定义目录与前缀。",
+            "阅读区新增「校对模式」：可改正文、Ctrl+F / Ctrl+H 查找替换，保存后只重算改动句子；新增 Home / End 跳章节首尾。",
+            "修复「验证补全」误报缺失；书架右键可导出已校对 TXT，整本缓存右键补齐全部操作。",
+        ],
+    },
+    {
         "version": "2.3.8",
         "date": "2026-12-22",
         "changes": [
@@ -500,6 +509,7 @@ SHORTCUTS = [
     # 阅读区
     ("↑ / ↓", "阅读区上下滚动", "Scroll up / down", "読書エリアを上下スクロール", "읽기 영역 위아래 스크롤"),
     ("PageUp / PageDown", "阅读区上一页 / 下一页", "Previous / next page", "前のページ / 次のページ", "이전 페이지 / 다음 페이지"),
+    ("Ctrl+F / Ctrl+H", "校对模式内查找 / 查找并替换", "Find / find and replace in proofreading mode", "校正モード内で検索 / 検索と置換", "교정 모드에서 찾기 / 찾기 및 바꾸기"),
     ("Home / End", "跳到章节开头 / 结尾", "Jump to chapter start / end", "章の先頭 / 末尾へ移動", "장 시작 / 끝으로 이동"),
 ]
 

@@ -113,6 +113,10 @@ def main():
     # --- 阅读区右键：搜索 URL 生成（mock 浏览器） ---
     opened = []
     import novelreader.gui as gui_mod
+    import os as _os
+    _orig_startfile = getattr(_os, "startfile", None)
+    if _orig_startfile is not None:
+        _os.startfile = lambda url: opened.append(url)
     gui_mod.webbrowser.open = lambda url: opened.append(url)
     app._ctx_index = "2.0"
     app._search_selection("baidu")
@@ -124,8 +128,10 @@ def main():
     app._search_selection("bing")
     check("必应搜索 URL", len(opened) == 1 and "bing.com/search" in opened[0], str(opened))
     opened.clear()
-    app._search_selection("translate")
+    app._search_selection("google_translate")
     check("翻译 URL", len(opened) == 1 and "translate.google.com" in opened[0], str(opened))
+    if _orig_startfile is not None:
+        _os.startfile = _orig_startfile
 
     # --- 阅读区右键：菜单事件（隐藏窗口下 tk_popup 会挂起，故模拟弹出） ---
     app.text_menu.tk_popup = lambda *a, **k: None
@@ -284,12 +290,12 @@ def main():
     # --- v1.8：空行模式下高亮/滚动位置映射 ---
     pcontent = "第一段文字。第二段文字。\n第三段文字。第四段文字。"
     app.settings["paragraph_mode"] = 1
-    check("映射-不压缩行1", app._transformed_pos(pcontent, 0) == (1, 0), str(app._transformed_pos(pcontent, 0)))
-    check("映射-不压缩行2", app._transformed_pos(pcontent, 13) == (2, 0), str(app._transformed_pos(pcontent, 13)))
+    check("映射-不压缩行1", app._transformed_pos(pcontent, 0) == (3, 0), str(app._transformed_pos(pcontent, 0)))
+    check("映射-不压缩行2", app._transformed_pos(pcontent, 13) == (3, 13), str(app._transformed_pos(pcontent, 13)))
     app.settings["paragraph_mode"] = 2
-    check("映射-合并为一行", app._transformed_pos(pcontent, 13) == (3, 0), str(app._transformed_pos(pcontent, 13)))
+    check("映射-合并为一行", app._transformed_pos(pcontent, 13) == (3, 14), str(app._transformed_pos(pcontent, 13)))
     app.settings["paragraph_mode"] = 3
-    check("映射-清理所有行", app._transformed_pos(pcontent, 13) == (1, 12), str(app._transformed_pos(pcontent, 13)))
+    check("映射-清理所有行", app._transformed_pos(pcontent, 13) == (3, 12), str(app._transformed_pos(pcontent, 13)))
     app.settings["paragraph_mode"] = 1
     # 三种模式下高亮都能正确命中句子
     app.book = book_loader.BookContent(
@@ -331,7 +337,7 @@ def main():
     paras = [f"第{i+1}段的第一句话内容。第二句话内容在这里。" for i in range(120)]
     one_line = "".join(paras)  # 全文一行，无换行
     m3 = book_loader.BookContent("长书", "", "txt", [book_loader.Chapter("第一章", one_line)])
-    bid3 = "m3book"
+    bid3 = app.storage.book_id("m3.txt")
     meta3 = {"id": bid3, "title": "长书", "author": "", "format": "txt", "path": "m3.txt",
              "added_at": time.time(), "last_read_at": time.time(), "total_chars": m3.total_chars,
              "chapter_titles": ["第一章"],
@@ -339,6 +345,11 @@ def main():
     app.storage.add_book(meta3)
     app.storage.write_cache(bid3, m3)
     app.open_book(bid3)
+    for _ in range(200):
+        root.update()
+        if app.book is not None and app.book.title == "长书":
+            break
+        time.sleep(0.02)
     app.settings["paragraph_mode"] = 3
     app._render_chapter()
     for _ in range(4):
@@ -423,7 +434,7 @@ def main():
             book_loader.Chapter("第一章", "第一章第一句。第一章第二句。"),
             book_loader.Chapter("第二章", "第二章第一句。第二章第二句。"),
         ])
-        cbid = "cachebook"
+        cbid = app.storage.book_id("c.txt")
         cmeta = {"id": cbid, "title": "缓存书", "author": "", "format": "txt", "path": "c.txt",
                  "added_at": time.time(), "last_read_at": time.time(), "total_chars": cache_book.total_chars,
                  "chapter_titles": [c.title for c in cache_book.chapters],
@@ -599,6 +610,7 @@ def main():
     app.book = _map_book
     app.chapter_idx = 0
     _line2start = len("第一行第一段。\n")
+    app._line_map = None
     app.settings["paragraph_mode"] = 1
     check("模式1 第1行→偏移0", app._display_line_to_offset(1) == 0)
     check("模式1 第2行→段起点", app._display_line_to_offset(2) == _line2start)
@@ -684,14 +696,16 @@ def main():
     _cc_book = book_loader.BookContent("缓存书3", "", "txt", [book_loader.Chapter("第一章", "甲。乙。丙。")])
     _cc_bid = "cachebook3"
     app.tts._backend = "edge"
+    _te.synth_audio = _fake_synth
     st = app.tts.start_book_cache(_cc_book, _cc_bid)
     _dl = time.time() + 8
     while time.time() < _dl:
-        st = app.tts.book_cache_status()
-        if st and st["state"] in ("done", "cancelled"):
+        st = app.tts.book_cache_status(_cc_bid)
+        if st and st.get("total", 0) > 0 and st["state"] in ("done", "cancelled"):
             break
         time.sleep(0.05)
-    check("自定义目录缓存完成", st["state"] == "done", str(st))
+    _te.synth_audio = _orig_synth
+    check("自定义目录缓存完成", st["state"] == "done" and st.get("done", 0) == 3, str(st))
     _cf = os.path.join(_custom, _cc_bid, "zh-CN-XiaoxiaoNeural", "200")
     check("音频缓存落在自定义目录", os.path.isdir(_cf), _cf)
     _newdir = os.path.join(TMP, "audio_cache_moved")

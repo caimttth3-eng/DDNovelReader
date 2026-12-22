@@ -758,6 +758,7 @@ class NovelReaderBase:
         self.shelf_menu.add_separator()
         self.shelf_menu.add_command(label=_T("复制原文件"), command=self._copy_book_file)
         self.shelf_menu.add_command(label=_T("复制书名"), command=self._copy_book_title)
+        self.shelf_menu.add_command(label=_T("导出已校对小说"), command=self._export_proofread_txt)
         self.shelf_menu.add_separator()
         self.shelf_menu.add_command(label=_T("删除（保留缓存）"), command=lambda: self._remove_book(False))
         self._shelf_del_keep_idx = self.shelf_menu.index("end")
@@ -791,6 +792,33 @@ class NovelReaderBase:
         read_frame = tk.Frame(self._inner_paned)
         self._inner_paned.add(read_frame, weight=1)
 
+        # 校对模式内嵌查找替换栏（默认隐藏，Ctrl+F / Ctrl+H 打开）
+        self.find_var = tk.StringVar()
+        self.replace_var = tk.StringVar()
+        self.find_case_var = tk.BooleanVar(value=False)
+        self.find_bar = ttk.Frame(read_frame, padding=(8, 4))
+        ttk.Label(self.find_bar, text=_T("查找")).pack(side="left")
+        self.find_entry = ttk.Entry(self.find_bar, textvariable=self.find_var, width=18)
+        self.find_entry.pack(side="left", padx=(4, 8))
+        ttk.Label(self.find_bar, text=_T("替换为")).pack(side="left")
+        self.replace_entry = ttk.Entry(self.find_bar, textvariable=self.replace_var, width=18)
+        self.replace_entry.pack(side="left", padx=(4, 8))
+        self.find_status_label = ttk.Label(self.find_bar, text="0/0", width=8, anchor="w")
+        self.find_status_label.pack(side="left", padx=(0, 6))
+        ttk.Button(self.find_bar, text=_T("上一个"), command=lambda: self._proofread_find_step(-1)).pack(side="left", padx=2)
+        ttk.Button(self.find_bar, text=_T("下一个"), command=lambda: self._proofread_find_step(1)).pack(side="left", padx=2)
+        ttk.Button(self.find_bar, text=_T("替换"), command=self._proofread_find_replace_one).pack(side="left", padx=2)
+        ttk.Button(self.find_bar, text=_T("全部替换"), command=self._proofread_find_replace_all).pack(side="left", padx=2)
+        ttk.Checkbutton(self.find_bar, text=_T("区分大小写"), variable=self.find_case_var,
+                        command=self._proofread_find_query_changed).pack(side="left", padx=(6, 2))
+        ttk.Button(self.find_bar, text=_T("关闭"), command=self._close_proofread_find_bar).pack(side="right", padx=2)
+        self.find_entry.bind("<KeyRelease>", lambda e: self._proofread_find_query_changed())
+        self.find_entry.bind("<Return>", lambda e: self._proofread_find_step(1))
+        self.find_entry.bind("<Shift-Return>", lambda e: self._proofread_find_step(-1))
+        self.find_entry.bind("<Escape>", self._close_proofread_find_bar)
+        self.replace_entry.bind("<Return>", self._proofread_find_replace_one)
+        self.replace_entry.bind("<Escape>", self._close_proofread_find_bar)
+
         self.text = tk.Text(
             read_frame,
             wrap="word",
@@ -810,10 +838,17 @@ class NovelReaderBase:
         # tag 在 "tts" 之后创建 → Tk 里优先级更高，所以词色会盖住句子色。
         self.text.tag_configure("tts_word", background="#9BC5DD", foreground="#000000")
         self.text.tag_configure("bm", background="#C8E6C9", foreground="#000000")
+        # 校对模式：中文以外的字符 + 全角标点 + 中文数字 用浅红底高亮
+        self.text.tag_configure("proof_alert", background="#FFD6D6", foreground="#B00020")
+        # 校对模式查找替换高亮：其余匹配弱高亮，当前匹配橙色
+        self.text.tag_configure("find_all", background="#FFE69A", foreground="#000000")
+        self.text.tag_configure("find_cur", background="#FF9F43", foreground="#000000")
 
         self.text.bind("<MouseWheel>", self._on_wheel)
         self.text.bind("<ButtonRelease-1>", self._on_scroll)
         self.text.bind("<KeyRelease>", self._on_scroll)
+        self.text.bind("<KeyRelease>", lambda e: (self._proofread_highlight() if getattr(self, "_proofread_active", False) else None), add="+")
+        self.text.bind("<Control-z>", self._proofread_undo)
         self.text.bind("<Configure>", self._on_text_resize)
         self.text.bind("<Button-4>", self._on_wheel)   # 部分滚轮
         self.text.bind("<Button-5>", self._on_wheel)
@@ -824,7 +859,9 @@ class NovelReaderBase:
         self.text_menu.add_command(label=_T("从该段开始朗读"), command=self._read_from_paragraph)
         self.text_menu.add_command(label=_T("复制"), command=self._copy_selection)
         self.text_menu.add_command(label=_T("🔖 添加书签/划线"), command=self._add_bookmark_from_selection)
-        self.text_menu.add_command(label=_T("重新分章（整本）"), command=self._reprocess_current_book)
+        self.text_menu.add_command(label=_T("进入校对模式"), command=self._toggle_proofread)
+        self._proofread_menu_idx = self.text_menu.index("end")
+        self.text_menu.add_command(label=_T("刷新TTS"), command=self._refresh_tts_menu)
         self.text_menu.add_command(label=_T("上一章"), command=lambda: self._goto_chapter(self.chapter_idx - 1))
         self.text_menu.add_command(label=_T("下一章"), command=lambda: self._goto_chapter(self.chapter_idx + 1))
         self.text_menu.add_separator()

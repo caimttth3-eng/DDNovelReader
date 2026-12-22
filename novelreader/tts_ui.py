@@ -48,6 +48,11 @@ class TtsMixin:
 
         keep_prefetch=True 用于快捷键跳句：目标句通常已在预取队列里，直接取用即可
         立即出声，不必丢弃队列重等一次完整合成。"""
+        if getattr(self, "_proofread_active", False):
+            try:
+                self._proofread_apply_to_memory()
+            except Exception:
+                pass
         # GPT-SoVITS：目录未填→同步引导；填过但服务未启动→弹动画窗后台启动（不卡界面），
         # 启动完成后自动继续朗读。
         try:
@@ -176,7 +181,14 @@ class TtsMixin:
             self.tts.pause()
             self._set_tts_ui("paused")
         elif self.tts.is_paused():
-            self.tts.resume()
+            if getattr(self, "_proofread_active", False):
+                try:
+                    self.tts.stop()
+                except Exception:
+                    pass
+                self._start_tts(self.book, self.chapter_idx, self.char_offset)
+            else:
+                self.tts.resume()
             self._set_tts_ui("playing")
         else:
             self._start_tts(self.book, self.chapter_idx, self.char_offset)

@@ -159,6 +159,7 @@ def main():
     app.tts.is_playing = _orig_is_playing
     root.withdraw()
 
+    app._tts_pos = None
     app._handle_tts_event({"type": "sentence_done", "chapter_idx": 0, "char_offset": 9})
     check("朗读推进进度", app.char_offset == 9)
 

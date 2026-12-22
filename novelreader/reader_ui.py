@@ -3,9 +3,11 @@
 import ctypes
 import os
 import queue
+import re
 import sys
 import threading
 import time
+import unicodedata
 import tkinter as tk
 import urllib.parse
 import webbrowser
@@ -25,6 +27,8 @@ from .storage import (
 )
 from .tts_engine import SpeechController
 from .speech_word import align_to_display
+_TTS_REFRESH_BG_LOCK = threading.Lock()
+
 from .i18n import T as _T
 from .constants import (
     THEMES,
@@ -128,6 +132,10 @@ class ReaderMixin:
         if not meta:
             return
         self.tts.stop()
+        if getattr(self, "_proofread_active", False):
+            self._proofread_active = False
+            self._proofread_old_chapter = None
+            self._proofread_update_menu()
         self.current_bid = bid
         # 缓存一级目录用 content_key（跨端稳定）；meta 里没有就按首章现算并回写
         try:
@@ -211,10 +219,15 @@ class ReaderMixin:
         self._body_start_line = 3
         # 插入正文（含插图：按 anchor 分段插入，全程只往 end 追加，避免索引漂移）
         # 简繁转换在显示层做（1:1 保长，偏移与原文完全一致）
-        disp = self._apply_paragraph_mode(self._display_content(ch.content))
+        proof = bool(getattr(self, "_proofread_active", False))
+        if proof:
+            disp = ch.content
+        else:
+            disp = self._apply_paragraph_mode(self._display_content(ch.content))
         self._disp_text = disp
         self._insert_body_with_art(ch, disp)
-        self.text.configure(state="disabled")
+        self.text.configure(state="normal" if proof else "disabled",
+                            cursor="xterm" if proof else "arrow")
         self._apply_font()
         self._tag_body()
         if self._page_active():
@@ -236,6 +249,8 @@ class ReaderMixin:
             self._repin_reading()
         # 渲染本书书签高亮（划线标注）
         self._apply_bookmark_tags()
+        if proof:
+            self._proofread_highlight()
         self._rendering = False
 
     def _insert_body_with_art(self, ch, disp):
@@ -456,6 +471,487 @@ class ReaderMixin:
         canvas = Image.new("RGB", im.size, bg)
         canvas.paste(im, (0, 0), im)
         return canvas
+    # ---------- 校对模式（编辑正文 + 非中文字符高亮 + 保存重映射 TTS） ----------
+    _PROOFREAD_CN_NUM = set("零〇一二三四五六七八九十百千万亿两壹贰叁肆伍陆柒捌玖拾佰仟萬億兩")
+    def _proofread_char_is_alert(self, ch):
+        """校对高亮：阿拉伯数字、中文数字、拉丁字母、全角/半角标点、符号、全角空格、乱码。中文汉字与换行不亮。"""
+        if ch in "\n\r" or ch == " ":
+            return False
+        if ch in self._PROOFREAD_CN_NUM:
+            return True
+        cp = ord(ch)
+        if 0x4E00 <= cp <= 0x9FFF or 0x3400 <= cp <= 0x4DBF or 0xF900 <= cp <= 0xFAFF:
+            return False
+        cat = unicodedata.category(ch)
+        if cat.startswith("L"):
+            return True
+        if cat == "Zs":
+            return True
+        if cat[0] in ("N", "P", "S", "Z") or cat in ("Cc", "Cf", "Co", "Cs", "Cn"):
+            return True
+        return False
+    def _proofread_highlight(self):
+        if not getattr(self, "_proofread_active", False) or not self.book:
+            return
+        try:
+            self.text.tag_remove("proof_alert", "1.0", "end")
+        except Exception:
+            return
+        start_line = getattr(self, "_body_start_line", 3)
+        try:
+            body = self.text.get(f"{start_line}.0", "end-1c")
+        except Exception:
+            return
+        runs = []
+        run_start = None
+        for i, ch in enumerate(body):
+            if self._proofread_char_is_alert(ch):
+                if run_start is None:
+                    run_start = i
+            else:
+                if run_start is not None:
+                    runs.append((run_start, i))
+                    run_start = None
+        if run_start is not None:
+            runs.append((run_start, len(body)))
+        base = f"{start_line}.0"
+        for s, e in runs:
+            try:
+                self.text.tag_add("proof_alert", f"{base}+{s}c", f"{base}+{e}c")
+            except Exception:
+                break
+        try:
+            if self.find_bar.winfo_manager():
+                self._proofread_find_refresh(reset=False, scroll=False)
+        except Exception:
+            pass
+
+    def _proofread_find_base(self):
+        return f"{getattr(self, '_body_start_line', 3)}.0"
+
+    def _proofread_find_clear_tags(self):
+        try:
+            self.text.tag_remove("find_all", "1.0", "end")
+            self.text.tag_remove("find_cur", "1.0", "end")
+        except Exception:
+            pass
+
+    def _proofread_find_refresh(self, reset=False, scroll=False, start_offset=None, cur_index=None):
+        """在当前章节校对正文中重算匹配并打高亮（Python 侧定位，避免 Tk search 索引坑）。"""
+        if not getattr(self, "_proofread_active", False) or not self.book:
+            self._proofread_find_clear_tags()
+            self._find_matches = []
+            self._find_cur = -1
+            return
+        if not hasattr(self, "find_bar"):
+            return
+        self._proofread_find_clear_tags()
+        q = self.find_var.get() if hasattr(self, "find_var") else ""
+        if not q:
+            self._find_matches = []
+            self._find_cur = -1
+            try:
+                self.find_status_label.configure(text="0/0")
+            except Exception:
+                pass
+            return
+        base = self._proofread_find_base()
+        try:
+            body = self.text.get(base, "end-1c")
+        except Exception:
+            body = ""
+        cs = bool(self.find_case_var.get()) if hasattr(self, "find_case_var") else False
+        hay = body if cs else body.lower()
+        needle = q if cs else q.lower()
+        matches = []
+        start = 0
+        ln = len(needle)
+        if ln > 0:
+            while True:
+                pos = hay.find(needle, start)
+                if pos < 0:
+                    break
+                matches.append((pos, pos + ln))
+                start = pos + ln
+        self._find_matches = matches
+        prev = getattr(self, "_find_cur", -1)
+        if not matches:
+            cur = -1
+        elif cur_index is not None:
+            cur = max(0, min(int(cur_index), len(matches) - 1))
+        elif start_offset is not None:
+            cur = 0
+            for i, (s, _e) in enumerate(matches):
+                if s >= start_offset:
+                    cur = i
+                    break
+        elif reset or prev < 0 or prev >= len(matches):
+            cur = 0
+        else:
+            cur = prev
+        self._find_cur = cur
+        for s, e in matches:
+            try:
+                self.text.tag_add("find_all", f"{base}+{s}c", f"{base}+{e}c")
+            except Exception:
+                break
+        if cur >= 0:
+            s, e = matches[cur]
+            try:
+                self.text.tag_add("find_cur", f"{base}+{s}c", f"{base}+{e}c")
+                if scroll:
+                    self.text.see(f"{base}+{s}c")
+            except Exception:
+                pass
+        try:
+            self.find_status_label.configure(text=(f"{cur + 1}/{len(matches)}" if cur >= 0 else "0/0"))
+        except Exception:
+            pass
+
+    def _proofread_find_query_changed(self):
+        if not getattr(self, "_proofread_active", False):
+            return "break"
+        try:
+            if not self.find_bar.winfo_manager():
+                return "break"
+        except Exception:
+            return "break"
+        self._proofread_find_refresh(reset=True, scroll=True)
+        return "break"
+
+    def _proofread_find_step(self, step):
+        if not getattr(self, "_proofread_active", False):
+            return "break"
+        try:
+            if not self.find_bar.winfo_manager():
+                self._open_proofread_find(False)
+        except Exception:
+            pass
+        if not getattr(self, "_find_matches", None):
+            self._proofread_find_refresh(reset=True, scroll=False)
+        matches = getattr(self, "_find_matches", None) or []
+        if not matches:
+            return "break"
+        cur = getattr(self, "_find_cur", -1)
+        if cur < 0 or cur >= len(matches):
+            cur = 0 if step > 0 else len(matches) - 1
+        else:
+            cur = (cur + step) % len(matches)
+        self._proofread_find_refresh(cur_index=cur, scroll=True)
+        return "break"
+
+    def _proofread_find_replace_one(self, event=None):
+        if not getattr(self, "_proofread_active", False):
+            return "break"
+        if not getattr(self, "_find_matches", None):
+            self._proofread_find_refresh(reset=False, scroll=False)
+        matches = getattr(self, "_find_matches", None) or []
+        cur = getattr(self, "_find_cur", -1)
+        if not matches or cur < 0 or cur >= len(matches):
+            return "break"
+        base = self._proofread_find_base()
+        s, e = matches[cur]
+        repl = self.replace_var.get() if hasattr(self, "replace_var") else ""
+        auto = True
+        try:
+            auto = bool(int(self.text.cget("autoseparators")))
+            if auto:
+                self.text.configure(autoseparators=False)
+            self.text.edit_separator()
+            self.text.delete(f"{base}+{s}c", f"{base}+{e}c")
+            if repl:
+                self.text.insert(f"{base}+{s}c", repl)
+            self.text.edit_separator()
+        except Exception:
+            return "break"
+        finally:
+            if auto:
+                try:
+                    self.text.configure(autoseparators=True)
+                except Exception:
+                    pass
+        self._proofread_highlight()
+        self._proofread_find_refresh(start_offset=s + len(repl), scroll=True)
+        return "break"
+
+    def _proofread_find_replace_all(self, event=None):
+        if not getattr(self, "_proofread_active", False):
+            return "break"
+        self._proofread_find_refresh(reset=True, scroll=False)
+        matches = list(getattr(self, "_find_matches", None) or [])
+        if not matches:
+            return "break"
+        base = self._proofread_find_base()
+        repl = self.replace_var.get() if hasattr(self, "replace_var") else ""
+        n = len(matches)
+        auto = True
+        try:
+            auto = bool(int(self.text.cget("autoseparators")))
+            if auto:
+                self.text.configure(autoseparators=False)
+            self.text.edit_separator()
+            for s, e in reversed(matches):
+                self.text.delete(f"{base}+{s}c", f"{base}+{e}c")
+                if repl:
+                    self.text.insert(f"{base}+{s}c", repl)
+            self.text.edit_separator()
+        except Exception:
+            return "break"
+        finally:
+            if auto:
+                try:
+                    self.text.configure(autoseparators=True)
+                except Exception:
+                    pass
+        self._proofread_highlight()
+        self._proofread_find_refresh(reset=True, scroll=False)
+        self._flash_status(_T("已替换 {n} 处").format(n=n))
+        return "break"
+
+    def _open_proofread_find(self, replace=False):
+        if not getattr(self, "_proofread_active", False):
+            self._flash_status(_T("请先进入校对模式"))
+            return "break"
+        if not hasattr(self, "find_bar"):
+            return "break"
+        try:
+            if not self.find_bar.winfo_manager():
+                self.find_bar.pack(side="top", fill="x", before=self.text)
+            target = self.replace_entry if replace else self.find_entry
+            target.focus_set()
+            target.select_range(0, "end")
+            target.icursor("end")
+        except Exception:
+            pass
+        self._proofread_find_refresh(reset=True, scroll=True)
+        return "break"
+
+    def _close_proofread_find_bar(self, event=None):
+        self._proofread_find_clear_tags()
+        self._find_matches = []
+        self._find_cur = -1
+        try:
+            if hasattr(self, "find_bar") and self.find_bar.winfo_manager():
+                self.find_bar.pack_forget()
+        except Exception:
+            pass
+        if getattr(self, "_proofread_active", False):
+            try:
+                self.text.focus_set()
+            except Exception:
+                pass
+        return "break"
+
+    def _proofread_undo(self, event=None):
+        if not getattr(self, "_proofread_active", False):
+            return None
+        try:
+            self.text.edit_undo()
+        except tk.TclError:
+            return "break"
+        except Exception:
+            return "break"
+        self._proofread_highlight()
+        return "break"
+
+    def _proofread_update_menu(self):
+        idx = getattr(self, "_proofread_menu_idx", None)
+        if idx is None:
+            return
+        try:
+            self.text_menu.entryconfigure(idx, label=_T("保存退出") if getattr(self, "_proofread_active", False) else _T("进入校对模式"))
+        except Exception:
+            pass
+    def _recalc_book_layout(self):
+        if not self.book:
+            return
+        cum = [0]
+        total = 0
+        for c in self.book.chapters:
+            total += len(c.content or "")
+            cum.append(total)
+        self.book.cum = cum
+        self.book.total_chars = total
+        if self.book.chapters:
+            self.char_offset = min(self.char_offset, len(self.book.chapters[self.chapter_idx].content or ""))
+    def _proofread_apply_to_memory(self):
+        """把校对区当前文本写进内存中的本书章节（不落盘、不重映射缓存）。"""
+        if not getattr(self, "_proofread_active", False) or not self.book:
+            return
+        ci = self.chapter_idx
+        if ci < 0 or ci >= len(self.book.chapters):
+            return
+        ch = self.book.chapters[ci]
+        try:
+            new_text = self.text.get(f"{self._body_start_line}.0", "end-1c")
+        except Exception:
+            return
+        if new_text != ch.content:
+            ch.content = new_text
+            ch._tts_text = None
+            ch._tts_map = None
+            if getattr(ch, "art", None):
+                ch.art = [(min(int(a), len(new_text)), int(n)) for a, n in ch.art]
+            self._recalc_book_layout()
+    def _enter_proofread(self):
+        if not self.book:
+            messagebox.showinfo(_T("提示"), _T("请先从书架打开一本书"))
+            return
+        if getattr(self, "_proofread_active", False):
+            return
+        from .book_loader import Chapter as _Chapter
+        ch = self.book.chapters[self.chapter_idx]
+        self._proofread_old_chapter = _Chapter(ch.title, ch.content, art=list(getattr(ch, "art", None) or []))
+        self._proofread_active = True
+        self._close_proofread_find_bar()
+        if self.tts.is_active():
+            try:
+                self.tts.pause()
+            except Exception:
+                pass
+            self._set_tts_ui("paused")
+        self._render_chapter()
+        try:
+            self.text.configure(state="normal", cursor="xterm", undo=True, insertwidth=2)
+            self.text.edit_reset()
+            self.text.edit_separator()
+            self.text.focus_set()
+            line, col = self._transformed_pos(ch.content, min(self.char_offset, len(ch.content)))
+            self.text.mark_set("insert", f"{line}.{col}")
+            self.text.see("insert")
+        except Exception:
+            pass
+        self._proofread_update_menu()
+        self._proofread_highlight()
+        self._flash_status(_T("已进入校对模式：可修改正文，右键选择保存退出"))
+    def _discard_proofread(self, rerender=True):
+        if not getattr(self, "_proofread_active", False):
+            return
+        self._close_proofread_find_bar()
+        old = getattr(self, "_proofread_old_chapter", None)
+        if old is not None and self.book and 0 <= self.chapter_idx < len(self.book.chapters):
+            ch = self.book.chapters[self.chapter_idx]
+            ch.content = old.content
+            ch.art = list(getattr(old, "art", None) or [])
+            ch._tts_text = None
+            ch._tts_map = None
+            self._recalc_book_layout()
+            if rerender:
+                self._render_chapter()
+        self._proofread_active = False
+        self._proofread_old_chapter = None
+        try:
+            self.text.tag_remove("proof_alert", "1.0", "end")
+            self.text.configure(undo=False, cursor="arrow")
+        except Exception:
+            pass
+        self._proofread_update_menu()
+    def _save_exit_proofread(self):
+        if not getattr(self, "_proofread_active", False):
+            return
+        self._close_proofread_find_bar()
+        if self.tts.is_active():
+            try:
+                self.tts.stop()
+            except Exception:
+                pass
+            self._set_tts_ui("stopped")
+        self._proofread_apply_to_memory()
+        ci = self.chapter_idx
+        old = getattr(self, "_proofread_old_chapter", None)
+        ch = self.book.chapters[ci] if self.book and 0 <= ci < len(self.book.chapters) else None
+        self._proofread_active = False
+        self._proofread_old_chapter = None
+        try:
+            self.text.tag_remove("proof_alert", "1.0", "end")
+        except Exception:
+            pass
+        self._proofread_update_menu()
+        if ch is not None:
+            try:
+                snap = self._snapshot_book(self.book)
+                self.storage.write_cache(self.current_bid, self.book)
+                self._cache[self.current_bid] = self.book
+                try:
+                    self.tts.reset_book_cache_for_edit(self.current_bid)
+                except Exception:
+                    pass
+                if old is not None:
+                    self.tts.remap_proofread_chapter(snap, self.current_bid, ci, old)
+                # 全书任务重建/磁盘扫描耗时，放到后台线程，避免保存时界面假死
+                bid = self.current_bid
+
+                def _bg_refresh():
+                    with _TTS_REFRESH_BG_LOCK:
+                        try:
+                            self.tts.refresh_tts_tasks(snap, bid, cancel_active=False)
+                        except Exception:
+                            pass
+
+                threading.Thread(target=_bg_refresh, daemon=True).start()
+            except Exception:
+                pass
+        self._render_chapter()
+        try:
+            self.text.configure(undo=False, cursor="arrow")
+        except Exception:
+            pass
+        self._flash_status(_T("已保存并退出校对模式"))
+    def _snapshot_book(self, book):
+        from .book_loader import BookContent as _BookContent, Chapter as _Chapter
+        chapters = [_Chapter(c.title, c.content, art=list(getattr(c, "art", None) or [])) for c in book.chapters]
+        return _BookContent(book.title, getattr(book, "author", ""), getattr(book, "format", ""), chapters)
+    def _toggle_proofread(self):
+        if getattr(self, "_proofread_active", False):
+            self._save_exit_proofread()
+        else:
+            self._enter_proofread()
+    def _refresh_tts_menu(self):
+        if not self.book or not self.current_bid:
+            messagebox.showinfo(_T("提示"), _T("请先从书架打开一本书"))
+            return
+        if getattr(self, "_proofread_active", False):
+            messagebox.showinfo(_T("提示"), _T("请先保存退出校对模式"), parent=self.root)
+            return
+        try:
+            snap = self._snapshot_book(self.book)
+        except Exception:
+            snap = self.book
+        bid = self.current_bid
+        self._flash_status(_T("正在后台刷新 TTS 任务…"))
+        box = {}
+
+        def _worker():
+            with _TTS_REFRESH_BG_LOCK:
+                try:
+                    box["st"] = self.tts.refresh_tts_tasks(snap, bid, cancel_active=True)
+                except Exception as e:
+                    box["err"] = str(e)
+
+        threading.Thread(target=_worker, daemon=True).start()
+
+        def _poll():
+            if "st" not in box and "err" not in box:
+                self.root.after(100, _poll)
+                return
+            if "err" in box:
+                messagebox.showerror(_T("错误"), _T("刷新 TTS 失败：{e}").format(e=box["err"]), parent=self.root)
+                return
+            st = box.get("st") or {}
+            total = int(st.get("total", 0) or 0)
+            done = int(st.get("done", 0) or 0)
+            missing = max(0, total - done)
+            messagebox.showinfo(
+                _T("刷新TTS"),
+                _T("已刷新 TTS 任务：共 {total} 句，已缓存 {done} 句，待生成 {missing} 句。\n请在「整本缓存」中点击开始缓存。").format(total=total, done=done, missing=missing),
+                parent=self.root,
+            )
+            try:
+                self._update_status()
+            except Exception:
+                pass
+
+        self.root.after(100, _poll)
     def _reprocess_current_book(self):
         """右键菜单：按最新分章器重新解析整本（后台线程+进度窗）。"""
         if not self.current_bid or not self.book:
@@ -1188,7 +1684,7 @@ class ReaderMixin:
             col = int(idx.split(".")[1])
         except Exception:
             return
-        mode = int(self.settings.get("paragraph_mode", 1))
+        mode = 1 if getattr(self, "_proofread_active", False) else int(self.settings.get("paragraph_mode", 1))
         content = self.book.chapters[self.chapter_idx].content
         if mode == 3:
             # 清理所有行模式：全文只有一行，用点击处的列号映射回原文偏移
@@ -1334,6 +1830,8 @@ class ReaderMixin:
         if not self.book:
             return
         ci = max(0, min(ci, len(self.book.chapters) - 1))
+        if getattr(self, "_proofread_active", False) and ci != self.chapter_idx:
+            self._discard_proofread(rerender=False)
         was_active = self.tts.is_active()
         if was_active:
             self.tts.stop()  # 结束旧会话，避免旧章节状态冲突
@@ -1407,6 +1905,8 @@ class ReaderMixin:
                 return
             self._tts_pos = (ci, off)
             if ci != self.chapter_idx or self.book is None:
+                if getattr(self, "_proofread_active", False):
+                    self._discard_proofread(rerender=False)
                 self.chapter_idx = ci
                 self.char_offset = off
                 self._render_chapter()
@@ -1424,6 +1924,8 @@ class ReaderMixin:
             if ci == self.chapter_idx and prev and prev[0] == ci and off < prev[1]:
                 return
             self._tts_pos = (ci, off)
+            if getattr(self, "_proofread_active", False) and ci != self.chapter_idx:
+                self._discard_proofread(rerender=False)
             self.chapter_idx = ci
             self.char_offset = off
             self._update_status()

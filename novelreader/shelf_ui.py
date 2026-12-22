@@ -306,6 +306,7 @@ class ShelfMixin:
                 src_ok = (sp and os.path.exists(sp)) or (sbak and os.path.exists(sbak))
         self.shelf_menu.entryconfigure(_T("复制原文件"), state="disabled" if (multi or not src_ok) else "normal")
         self.shelf_menu.entryconfigure(_T("复制书名"), state="disabled" if multi else "normal")
+        self.shelf_menu.entryconfigure(_T("导出已校对小说"), state="disabled" if multi else "normal")
         # 多选时删除菜单显示数量，明确是批量操作
         try:
             n = len(sel)
@@ -329,6 +330,65 @@ class ShelfMixin:
             self.shelf_menu.tk_popup(event.x_root, event.y_root)
         finally:
             self.shelf_menu.grab_release()
+    def _export_proofread_txt(self):
+        bids = self._selected_bids()
+        if len(bids) != 1:
+            messagebox.showinfo(_T("提示"), _T("请选择一本书"), parent=self.root)
+            return
+        bid = bids[0]
+        book = None
+        if bid == getattr(self, "current_bid", None) and getattr(self, "book", None) is not None:
+            if getattr(self, "_proofread_active", False):
+                try:
+                    self._proofread_apply_to_memory()
+                except Exception:
+                    pass
+            book = self.book
+        if book is None:
+            book = getattr(self, "_cache", {}).get(bid)
+        if book is None:
+            cached = self.storage.read_cache(bid)
+            if cached:
+                try:
+                    book = book_loader.BookContent.from_dict(cached)
+                except Exception:
+                    book = None
+        if book is None:
+            meta = self.storage.get_book(bid) or {}
+            try:
+                book = self._load_book(meta.get("path", ""))
+            except Exception:
+                book = None
+        if book is None:
+            messagebox.showinfo(_T("提示"), _T("无法读取本书正文"), parent=self.root)
+            return
+        title = getattr(book, "title", "") or (self.storage.get_book(bid) or {}).get("title", "") or "book"
+        path = filedialog.asksaveasfilename(
+            parent=self.root,
+            title=_T("导出已校对小说"),
+            defaultextension=".txt",
+            initialfile=f"{title}.txt",
+            filetypes=[(_T("文本文件"), "*.txt"), (_T("所有文件"), "*.*")],
+        )
+        if not path:
+            return
+        parts = []
+        for ch in book.chapters:
+            t = (ch.title or "").strip()
+            c = (ch.content or "").strip("\n")
+            parts.append(t)
+            parts.append(c)
+        text = "\n\n".join(p for p in parts if p != "") + "\n"
+        try:
+            with open(path, "w", encoding="utf-8-sig") as f:
+                f.write(text)
+        except Exception as e:
+            messagebox.showerror(_T("错误"), _T("导出失败：{e}").format(e=e), parent=self.root)
+            return
+        try:
+            self._flash_status(_T("已导出：{p}").format(p=path))
+        except Exception:
+            pass
     def _copy_book_file(self):
         bid = self._selected_bid()
         if not bid:

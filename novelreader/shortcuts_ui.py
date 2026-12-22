@@ -77,6 +77,12 @@ class ShortcutsMixin:
         # PageUp / PageDown：分页模式整页翻（滚动模式下仍是默认滚动）
         r.bind("<Prior>", lambda e: self._page_key(-1))
         r.bind("<Next>", lambda e: self._page_key(1))
+        r.bind("<Home>", lambda e: self._chapter_edge_key("start"))
+        r.bind("<End>", lambda e: self._chapter_edge_key("end"))
+        r.bind("<Control-f>", lambda e: self._open_proofread_find(False))
+        r.bind("<Control-F>", lambda e: self._open_proofread_find(False))
+        r.bind("<Control-h>", lambda e: self._open_proofread_find(True))
+        r.bind("<Control-H>", lambda e: self._open_proofread_find(True))
         r.bind("<F11>", lambda e: self._toggle_fullscreen())
         r.bind("<Alt-Return>", lambda e: self._toggle_fullscreen())
         r.bind("<Escape>", lambda e: self._exit_fullscreen())
@@ -104,6 +110,24 @@ class ShortcutsMixin:
         r.bind("<Control-T>", lambda e: self._open_timer_dialog())
         # 定时停止朗读的秒级轮询（常驻）
         self.root.after(1000, self._tick_timer)
+
+    def _chapter_edge_key(self, edge):
+        """Home / End：跳到当前章节开头 / 结尾（输入框与校对编辑区保留原生行为）。"""
+        if not self.book:
+            return None
+        f = self.root.focus_get()
+        if isinstance(f, (tk.Entry, ttk.Entry, ttk.Combobox, tk.Spinbox, tk.Text,
+                          tk.Listbox, ttk.Treeview)) and f is not self.text:
+            return None
+        if getattr(self, "_proofread_active", False) and f is self.text:
+            return None
+        try:
+            ci = self.chapter_idx
+            off = 0 if edge == "start" else len(self.book.chapters[ci].content)
+            self._goto_chapter(ci, off)
+        except Exception:
+            return None
+        return "break"
 
     def _on_global_keypad(self, e):
         """通用兜底：裸键 plus/minus/0（小键盘或主键盘）控制字号。"""
