@@ -576,13 +576,15 @@ class DownloadMixin:
         for ch in book.chapters:
             lb.insert("end", ch.title)
         self._cache_lb = lb
+        lb.bind("<<ListboxSelect>>", self._cache_on_lb_select, add="+")
 
         btns = tk.Frame(win)
         btns.pack(fill="x", padx=12, pady=6)
         cur = self.chapter_idx if bid == self.current_bid else 0
+        self._cache_from_anchor = cur
         tk.Button(btns, text=_T("全选"), width=8, command=lambda: self._cache_select_all()).pack(side="left")
         tk.Button(btns, text=_T("反选"), width=8, command=lambda: self._cache_select_invert()).pack(side="left", padx=4)
-        tk.Button(btns, text=_T("从本章起"), width=9, command=lambda: self._cache_select_from(cur)).pack(side="left", padx=4)
+        tk.Button(btns, text=_T("从本章起"), width=9, command=self._cache_select_from_anchor).pack(side="left", padx=4)
         tk.Label(btns, text=_T("续传：已缓存过的句子自动跳过，无需重复下载"), fg="#888888", font=("微软雅黑", 8)).pack(side="right")
 
         self._cache_shutdown_var = tk.BooleanVar(value=False)
@@ -629,7 +631,23 @@ class DownloadMixin:
         for i in range(n):
             if i not in cur:
                 self._cache_lb.selection_set(i)
+    def _cache_on_lb_select(self, event=None):
+        """记录用户在章节列表里点选的起始章节，供「从本章起」使用。"""
+        try:
+            sel = self._cache_lb.curselection()
+            if sel:
+                self._cache_from_anchor = min(int(i) for i in sel)
+        except Exception:
+            pass
+    def _cache_select_from_anchor(self):
+        ci = getattr(self, "_cache_from_anchor", 0)
+        self._cache_select_from(ci)
     def _cache_select_from(self, ci):
+        try:
+            ci = max(0, int(ci))
+        except Exception:
+            ci = 0
+        self._cache_from_anchor = ci
         self._cache_lb.selection_clear(0, "end")
         if ci < self._cache_lb.size():
             self._cache_lb.selection_set(ci, "end")

@@ -5,6 +5,13 @@
 
 ## 已实装（勾选留档）
 
+### v2.3.8（2026-12-22 归档）：修复整本缓存「从本章起」退回缓存整本
+
+- [x] **章节起点改为跟随列表选择**：`download_ui.py` 章节选择弹窗记录 `_cache_from_anchor`（当前书默认当前阅读章，否则 0），Listbox 绑定 `<<ListboxSelect>>` 更新锚点；「从本章起」按钮改走 `_cache_select_from_anchor()`，不再使用弹窗创建时捕获的固定 `cur`
+- [x] **回归**：新增 `tests/test_cache_from_chapter_selection.py`（8 项 ALL PASS：点选章节后只选后半段、传给 `start_book_cache` 的是子集、非当前书也按点选章节起算）；相关缓存测试全绿
+- [x] **整本缓存续传修复**：预取队列命中整本缓存时关闭旧队列并清空状态；`_EdgePrefetch` 优先读磁盘缓存不再重复联网；`progress.json` 保存 `chapters` 子集，重启续传恢复所选章节
+- [x] **回归**：新增 `tests/test_cache_audit_v238.py`（7 项 ALL PASS）
+
 ### v2.3.7（2026-12-20 归档）：阅读区右键菜单增加上一章 / 下一章
 
 - [x] **右键章节切换**：`gui.py` 阅读区右键菜单在「重新分章（整本）」下面依次新增纯文字「上一章」「下一章」两项（新增五语言翻译，分别调用 `_goto_chapter(chapter_idx - 1)` / `_goto_chapter(chapter_idx + 1)`）

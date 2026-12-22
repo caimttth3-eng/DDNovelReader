@@ -519,8 +519,12 @@ class _EdgePrefetch:
 
     MAX_AHEAD = 30
 
-    def __init__(self, synth_fn, chapters, ci, content, start_off, limit=MAX_AHEAD):
+    def __init__(self, synth_fn, chapters, ci, content, start_off, limit=MAX_AHEAD,
+                 cache_fn=None):
         self._synth = synth_fn
+        # 可选：整本缓存查片回调 (ci, orig_off) -> (audio, words) 或 None。
+        # 有磁盘缓存时直接读文件，不再重复联网合成，同时避免与后台整本缓存抢微软接口。
+        self._cache_fn = cache_fn
         self._chapters = chapters
         self._ci = ci
         self._content = content
@@ -558,10 +562,20 @@ class _EdgePrefetch:
                 off = nxt
                 self._written_off = nxt
                 self._written_ci = ci
-                try:
-                    audio, words = self._synth(text)
-                except Exception:
-                    audio, words = None, []
+                audio = None
+                words = []
+                if self._cache_fn is not None:
+                    try:
+                        got = self._cache_fn(ci, start)
+                        if got:
+                            audio, words = got
+                    except Exception:
+                        audio = None
+                if audio is None:
+                    try:
+                        audio, words = self._synth(text)
+                    except Exception:
+                        audio, words = None, []
                 if audio is None:
                     continue
                 item = (text, audio, start, nxt, ci, words)
@@ -716,6 +730,8 @@ class WholeBookCacher:
                 "total": total,
                 "done": done,
                 "completed": completed,
+                "chapters": (sorted(int(i) for i in self._chapter_indices)
+                             if self._chapter_indices is not None else None),
                 "state": cur_state,
                 "updated_at": time.time(),
             }
@@ -1474,6 +1490,40 @@ class SpeechController:
         except Exception:
             return []
 
+    def _prefetch_cached_audio(self, ci, off):
+        """预取线程查整本缓存：命中返回 (audio, words)，否则 None。"""
+        audio = self._cached_audio(ci, off)
+        if not audio:
+            return None
+        return audio, self._cached_words(ci, off)
+
+    def _saved_chapter_selection(self, book, bid, voice, rate, is_external):
+        """读取上次 progress.json 里保存的章节子集（仅部分缓存时返回 set，全本/无记录返回 None）。"""
+        try:
+            key = self._ensure_cache_key(bid, book)
+            _vdir = (hashlib.md5(voice.encode("utf-8")).hexdigest()[:16]
+                     if is_external else _sanitize_name(voice))
+            pp = os.path.join(self._tts_cache_dir, key, _vdir, rate_dir_key(rate),
+                              "progress.json")
+            with open(pp, "r", encoding="utf-8") as f:
+                data = json.load(f)
+            ch = data.get("chapters")
+            if not isinstance(ch, list) or not ch:
+                return None
+            s = set()
+            for x in ch:
+                try:
+                    i = int(x)
+                except Exception:
+                    continue
+                if 0 <= i < len(book.chapters):
+                    s.add(i)
+            if 0 < len(s) < len(book.chapters):
+                return s
+        except Exception:
+            pass
+        return None
+
     def start_book_cache(self, book, book_id, chapter_indices=None, resume=False):
         """开启整本语音缓存（仅 Edge 后端），可按章节子集缓存。
 
@@ -1489,6 +1539,12 @@ class SpeechController:
             is_external = (self._backend == "external")
             voice = self._external_voice if is_external else self._edge_voice
             rate = int(self._rate)
+        # 续传但调用方没指定章节（如重启软件后点「继续上次」）：恢复上次保存的章节子集，
+        # 不能因为传入 None 就退回整本缓存。
+        if resume and chapter_indices is None:
+            saved_sel = self._saved_chapter_selection(book, bid, voice, rate, is_external)
+            if saved_sel:
+                chapter_indices = saved_sel
         with self._book_cachers_lock:
             cacher = self._book_cachers.get(bid)
             if cacher is not None:
@@ -2423,6 +2479,15 @@ class SpeechController:
         """
         cached = self._cached_audio(ci, off) if self._backend in ("edge", "external") else None
         if cached:
+            # 已命中整本缓存：不会再使用预取队列，关掉并清空，避免状态栏残留旧的「语音缓存 x/30」
+            if self._clock.current == gen:
+                old_pf = self._edge_prefetch
+                if old_pf is not None:
+                    try:
+                        old_pf.close()
+                    except Exception:
+                        pass
+                    self._edge_prefetch = None
             # 命中整本缓存：词表从同目录的 .words.json 读（缺文件则只有句子级高亮）
             return self._speak_edge_play(cached, gen, self._cached_words(ci, off),
                                          start_event=start_event)
@@ -2469,6 +2534,7 @@ class SpeechController:
                 self._edge_prefetch = _EdgePrefetch(
                     self._edge_synthesize, chapters, ci, content, next_off,
                     _EdgePrefetch.MAX_AHEAD,
+                    cache_fn=self._prefetch_cached_audio,
                 )
                 try:
                     audio, words = self._edge_synthesize(text)
