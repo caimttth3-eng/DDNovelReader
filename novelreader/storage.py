@@ -174,7 +174,7 @@ DEFAULT_SETTINGS = {
     "font_family": "微软雅黑",
     "font_size": 17,
     "line_spacing": 1.5,
-    "theme": "护眼",
+    "theme": "夜间",
     "auto_open_last": True,
     "tts_rate": 200,
     "tts_voice": "",

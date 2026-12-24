@@ -24,10 +24,12 @@ from .storage import (
 )
 from .tts_engine import SpeechController
 from .i18n import T as _T
+from .skin import make_skin_scrollbar
 from .constants import (
     make_scrollbar,
     THEMES,
     UI_THEMES,
+    DEFAULT_UI_THEME,
     FILE_TYPES,
     _PREFERRED_FONTS,
     CF_HDROP,
@@ -45,12 +47,14 @@ class DialogMixin:
         hover 高亮整行，点击主界面任意处自动收起。
         """
         self._close_settings_panel()
-        _bg = UI_THEMES.get(self.settings.get("ui_theme", "D·原生微调"), UI_THEMES["D·原生微调"])["bg"]
-        _card_bg = "#FFFFFF"
-        _border = "#DDE3EC"
-        _hover = "#E8EEFB"
-        _main_fg = "#1A1B1C"
-        _sub_fg = "#9AA0A6"
+        _c = UI_THEMES.get(self.settings.get("ui_theme", DEFAULT_UI_THEME),
+                            UI_THEMES[DEFAULT_UI_THEME])
+        _bg = _c["bg"]
+        _card_bg = _c["card"]
+        _border = _c["border"]
+        _hover = _c["hover"]
+        _main_fg = _c["title"]
+        _sub_fg = _c["muted"]
 
         panel = tk.Toplevel(self.root)
         panel.overrideredirect(True)
@@ -76,7 +80,15 @@ class DialogMixin:
         for _n in ("cache", "engine", "sync", "stats", "word", "window", "keyboard", "changelog", "about"):
             if _n not in self._settings_icons:
                 try:
-                    self._settings_icons[_n] = tk.PhotoImage(file=_icon_path(_n))
+                    _p = _icon_path(_n)
+                    try:
+                        from PIL import Image, ImageTk
+                        _pil = Image.open(_p).convert("RGBA")
+                        _tint = Image.new("RGBA", _pil.size, (198, 211, 245, 255))
+                        _tint.putalpha(_pil.getchannel("A"))
+                        self._settings_icons[_n] = ImageTk.PhotoImage(_tint)
+                    except Exception:
+                        self._settings_icons[_n] = tk.PhotoImage(file=_p)
                 except Exception:
                     self._settings_icons[_n] = None
 
@@ -224,7 +236,7 @@ class DialogMixin:
         top = tk.Toplevel(self.root)
         top.title(_T("缓存管理"))
         top.transient(self.root)
-        _bg = UI_THEMES.get(self.settings.get("ui_theme", "D·原生微调"), UI_THEMES["D·原生微调"])["bg"]
+        _bg = UI_THEMES.get(self.settings.get("ui_theme", DEFAULT_UI_THEME), UI_THEMES[DEFAULT_UI_THEME])["bg"]
         top.configure(bg=_bg)
 
         body = tk.Frame(top, bg=_bg)
@@ -232,7 +244,7 @@ class DialogMixin:
 
         def _make_cache_card(parent, title, subtitle, icon, accent, kind):
             """创建一个缓存管理卡片。kind: 'text' or 'audio'."""
-            _card_bg = UI_THEMES.get(self.settings.get("ui_theme", "A·米黄暖读"), UI_THEMES["A·米黄暖读"])["field"]
+            _card_bg = UI_THEMES.get(self.settings.get("ui_theme", DEFAULT_UI_THEME), UI_THEMES[DEFAULT_UI_THEME])["card"]
             card = tk.Frame(parent, bg=_card_bg, highlightbackground="#e2e5ea", highlightthickness=1)
             card.pack(fill="x", padx=6, pady=(0, 12))
 
@@ -310,7 +322,7 @@ class DialogMixin:
             title=_T("音频缓存（整本语音）"),
             subtitle=_T("整本语音合成缓存，体积较大，建议放到非 C 盘。"),
             icon="🔊",
-            accent="#b00020",
+            accent="#b26a00",
             kind="audio",
         )
         # 局域网同步数据卡片（v2.2.9 新增）
@@ -365,11 +377,11 @@ class DialogMixin:
         top.minsize(440, 420)
         top.transient(self.root)
         self._center_window(top)
-        _bg = UI_THEMES.get(self.settings.get("ui_theme", "D·原生微调"), UI_THEMES["D·原生微调"])["bg"]
+        _bg = UI_THEMES.get(self.settings.get("ui_theme", DEFAULT_UI_THEME), UI_THEMES[DEFAULT_UI_THEME])["bg"]
         top.configure(bg=_bg)
 
         keys = tk.Text(top, wrap="word", padx=12, pady=10, relief="flat", font=("微软雅黑", 10))
-        ksb = make_scrollbar(top, keys.yview)
+        ksb = make_skin_scrollbar(top, keys.yview)
         keys.configure(yscrollcommand=ksb.set)
         ksb.pack(side="right", fill="y")
         keys.pack(side="left", fill="both", expand=True)
@@ -389,12 +401,12 @@ class DialogMixin:
         top.minsize(500, 420)
         top.transient(self.root)
         self._center_window(top)
-        _bg = UI_THEMES.get(self.settings.get("ui_theme", "D·原生微调"), UI_THEMES["D·原生微调"])["bg"]
+        _bg = UI_THEMES.get(self.settings.get("ui_theme", DEFAULT_UI_THEME), UI_THEMES[DEFAULT_UI_THEME])["bg"]
         top.configure(bg=_bg)
 
         # wrap="char"：中文没有空格，用 word 换行时 Tk 会把行首的「· 」单独挤成一行
         txt = tk.Text(top, wrap="char", padx=12, pady=10, relief="flat", font=("微软雅黑", 10))
-        tsb = make_scrollbar(top, txt.yview)
+        tsb = make_skin_scrollbar(top, txt.yview)
         txt.configure(yscrollcommand=tsb.set)
         tsb.pack(side="right", fill="y")
         txt.pack(side="left", fill="both", expand=True)
@@ -422,7 +434,7 @@ class DialogMixin:
         top.minsize(560, 480)
         top.transient(self.root)
         self._center_window(top)
-        _bg = UI_THEMES.get(self.settings.get("ui_theme", "D·原生微调"), UI_THEMES["D·原生微调"])["bg"]
+        _bg = UI_THEMES.get(self.settings.get("ui_theme", DEFAULT_UI_THEME), UI_THEMES[DEFAULT_UI_THEME])["bg"]
         top.configure(bg=_bg)
 
         head = tk.Frame(top, bg=_bg)
@@ -558,7 +570,7 @@ class DialogMixin:
         top = tk.Toplevel(self.root)
         top.title(_T("支持开发者"))
         top.transient(self.root)
-        _bg = UI_THEMES.get(self.settings.get("ui_theme", "D·原生微调"), UI_THEMES["D·原生微调"])["bg"]
+        _bg = UI_THEMES.get(self.settings.get("ui_theme", DEFAULT_UI_THEME), UI_THEMES[DEFAULT_UI_THEME])["bg"]
         top.configure(bg=_bg)
 
         def _asset(name):
@@ -601,14 +613,14 @@ class DialogMixin:
         top.focus_set()
 
     def _open_skin_picker(self):
-        """主题选择：六套控件风格（A-F），点击即切换，即时生效。"""
+        """主题选择：保留「G·风暴夜幕」，并把旧 A-F 主题按新皮肤复刻回来。"""
         top = tk.Toplevel(self.root)
+        top._dd_skip_skin = True  # 弹窗内是七套主题的配色预览，不能被当前皮肤统一覆盖
         top.title(_T("主题选择"))
-        top.geometry("560x440")
-        top.minsize(480, 380)
+        top.geometry("680x360")
+        top.minsize(480, 260)
         top.transient(self.root)
-        self._center_window(top)
-        cur = UI_THEMES.get(self.settings.get("ui_theme", "D·原生微调"), UI_THEMES["D·原生微调"])
+        cur = UI_THEMES.get(self.settings.get("ui_theme", DEFAULT_UI_THEME), UI_THEMES[DEFAULT_UI_THEME])
         top.configure(bg=cur["bg"])
 
         tk.Label(top, text=_T("选择控件主题风格（点击即切换，即时生效）"),
@@ -616,12 +628,15 @@ class DialogMixin:
 
         container = tk.Frame(top, bg=cur["bg"])
         container.pack(fill="both", expand=True, padx=12, pady=(0, 12))
-        for i in range(3):
+        n = len(UI_THEMES)
+        cols = 4 if n > 6 else 3
+        rows = max(1, (n + cols - 1) // cols)
+        for i in range(cols):
             container.grid_columnconfigure(i, weight=1)
-        for i in range(2):
+        for i in range(rows):
             container.grid_rowconfigure(i, weight=1)
 
-        current_name = self.settings.get("ui_theme", "D·原生微调")
+        current_name = self.settings.get("ui_theme", DEFAULT_UI_THEME)
 
         def _make_switch(name, win):
             def _sw(event=None):
@@ -633,32 +648,47 @@ class DialogMixin:
             return _sw
 
         for idx, (name, c) in enumerate(UI_THEMES.items()):
-            r, col = divmod(idx, 3)
+            r, col = divmod(idx, cols)
+            colspan = cols if n == 1 else 1
             is_cur = (name == current_name)
-            card = tk.Frame(container, bg=c["field"], relief="solid",
+            card = tk.Frame(container, bg=c["card"], highlightbackground=c["border"],
+                            highlightcolor=c["accent"], highlightthickness=1,
                             bd=2 if is_cur else 1, cursor="hand2")
-            card.grid(row=r, column=col, padx=8, pady=8, sticky="nsew")
+            card.grid(row=r, column=col, columnspan=colspan, padx=8, pady=8, sticky="nsew")
 
             # 配色预览条
             prev = tk.Frame(card, bg=c["bg"], height=36, cursor="hand2")
             prev.pack(fill="x")
-            btn_prev = tk.Frame(prev, bg=c["btn"], width=56, height=22, cursor="hand2")
+            btn_prev = tk.Frame(prev, bg=c["btn"], width=58, height=22, cursor="hand2",
+                                highlightbackground=c["border"], highlightthickness=1)
             btn_prev.pack(side="left", padx=8, pady=7)
+            btn_prev.pack_propagate(False)
+            tk.Label(btn_prev, text=_T("按钮"), bg=c["btn"], fg=c["fg"],
+                     font=("微软雅黑", 8), cursor="hand2").pack(expand=True)
             tk.Label(prev, text="Aa", bg=c["bg"], fg=c["fg"],
                      font=("微软雅黑", 11, "bold"), cursor="hand2").pack(side="left", padx=(4, 0))
 
-            tk.Label(card, text=_T(name), bg=c["field"], fg=c["fg"],
+            tk.Label(card, text=_T(name), bg=c["card"], fg=c["title"],
                      font=("微软雅黑", 10, "bold"), cursor="hand2").pack(pady=(6, 2))
-            tk.Label(card, text=(_T("✓ 当前") if is_cur else f"{_T('按钮')} {c['btn']}"),
-                     bg=c["field"], fg=(c["accent"] if is_cur else c["muted"]),
+            tk.Label(card, text=(_T("✓ 当前") if is_cur else _T("点击切换")),
+                     bg=c["card"], fg=(c["link"] if is_cur else c["muted"]),
                      font=("微软雅黑", 8), cursor="hand2").pack(pady=(0, 6))
 
             # 绑定点击切换（卡片及所有子控件）
             _sw = _make_switch(name, top)
-            for w in (card, prev, btn_prev):
+            def _bind_tree(w):
                 w.bind("<Button-1>", _sw)
-            for w in card.winfo_children():
-                w.bind("<Button-1>", _sw)
+                for ch in w.winfo_children():
+                    _bind_tree(ch)
+            _bind_tree(card)
+
+        top.update_idletasks()
+        sw, sh = top.winfo_screenwidth(), top.winfo_screenheight()
+        w = min(max(680, int(top.winfo_reqwidth()) + 16), max(480, sw - 60))
+        h = min(max(360, int(top.winfo_reqheight()) + 12), max(300, int(sh * 0.9)))
+        top.geometry(f"{w}x{h}")
+        self._center_window(top)
+        top.focus_set()
     def _open_bili(self):
         """打开作者 B 站空间。"""
         import os

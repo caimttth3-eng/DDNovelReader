@@ -33,6 +33,7 @@ from .content_key import (
 from .constants import (
     THEMES,
     UI_THEMES,
+    DEFAULT_UI_THEME,
     FILE_TYPES,
     _PREFERRED_FONTS,
     CF_HDROP,
@@ -40,6 +41,7 @@ from .constants import (
     GMEM_ZEROINIT,
     _copy_files_to_clipboard,
 )
+from .skin import RoundButton, apply_app_theme, install_skin_watcher, make_skin_scrollbar
 
 
 def apply_window_icon(root, ico_path):
@@ -106,6 +108,17 @@ class NovelReaderBase:
         self._title_char_len = 0       # 章节标题+换行的字符数，用于位置换算
         self._body_start_line = 1      # 正文在显示文本中的起始行号
         self.settings = dict(self.storage.settings())
+        # v2.4.1 全新深蓝夜幕皮肤：老用户升级后一次性切到新皮肤 + 夜间书页
+        if not self.settings.get("ui_skin_v241"):
+            self.settings["ui_theme"] = DEFAULT_UI_THEME
+            self.settings["theme"] = "夜间"
+            self.settings["ui_skin_v241"] = True
+            try:
+                self.storage.set_setting("ui_theme", DEFAULT_UI_THEME)
+                self.storage.set_setting("theme", "夜间")
+                self.storage.set_setting("ui_skin_v241", True)
+            except Exception:
+                pass
         from .i18n import set_lang as _set_lang, detect_system_lang as _detect_lang
         if "ui_lang" not in self.settings:
             # 首次启动：读取系统默认语言（zh/en/ja/ko，其他系统默认英语），并持久化
@@ -126,6 +139,7 @@ class NovelReaderBase:
         self._status_scroll_timer = None
 
         self._build_ui()
+        install_skin_watcher(self)
         self._apply_settings_to_ui()
         self._refresh_bookshelf()
         self._bind_shortcuts()
@@ -137,6 +151,8 @@ class NovelReaderBase:
         self.root.protocol("WM_DELETE_WINDOW", self._on_close)
         # 蓝牙耳机 / 键盘多媒体键（播放/暂停、停止）→ 朗读控制（仅 Windows）
         self._install_media_keys()
+        # 主窗口边框拉伸：拖动期间冻结重渲染，松手后一次性布局（仅 Windows）
+        self._install_winresize_freeze()
         # WebDAV 数据同步：开了自动同步时，窗口稳定后台跑一次并挂定时器
         self.root.after(2500, self._sync_auto_start)
         # 局域网本地同步（v2.2.9）：开了就随软件启动内嵌服务，关闭软件即停止
@@ -478,157 +494,9 @@ class NovelReaderBase:
                 self.shelf_tree.item(bid, values=vals)
         except Exception:
             pass
-    def _apply_ui_theme(self, name):
-        """应用控件主题（A-F六套），统一全控件风格。name 为 UI_THEMES 的键。"""
-        c = UI_THEMES.get(name, UI_THEMES["D·原生微调"])
-        style = ttk.Style(self.root)
-        try:
-            style.theme_use("clam")
-        except Exception:
-            pass
-        df = ("微软雅黑", 9)
-
-        # TButton
-        style.configure("TButton", font=df, padding=(8, 5),
-                        background=c["btn"], foreground=c["fg"],
-                        bordercolor=c["border"], relief="flat", borderwidth=1)
-        style.map("TButton",
-                  background=[("active", c["hover"]), ("pressed", c["pressed"])],
-                  bordercolor=[("active", c["accent"])],
-                  foreground=[("disabled", c["muted"])])
-
-        # TCombobox
-        style.configure("TCombobox", font=df, fieldbackground=c["field"],
-                        background=c["btn"], arrowcolor=c["fg"],
-                        bordercolor=c["border"], padding=(4, 3))
-        style.map("TCombobox",
-                  fieldbackground=[("readonly", c["field"]), ("focus", c["field"])],
-                  background=[("active", c["hover"])])
-
-        # TProgressbar
-        style.configure("TProgressbar", troughcolor=c["trough"], background=c["accent"],
-                        bordercolor=c["border"], lightcolor=c["accent"], darkcolor=c["accent"],
-                        thickness=14)
-
-        # Treeview
-        style.configure("Treeview", font=df, rowheight=26,
-                        background=c["field"], foreground=c["fg"],
-                        fieldbackground=c["field"], bordercolor=c["border"])
-        style.configure("Treeview.Heading", font=("微软雅黑", 9, "bold"),
-                        background=c["btn"], foreground=c["fg"],
-                        bordercolor=c["border"], padding=(4, 4))
-        style.map("Treeview",
-                  background=[("selected", c["selected"])],
-                  foreground=[("selected", c["fg"])])
-        style.map("Treeview.Heading",
-                  background=[("active", c["hover"])])
-
-        # TNotebook
-        style.configure("TNotebook", background=c["bg"], bordercolor=c["border"])
-        style.configure("TNotebook.Tab", font=df, padding=(12, 5),
-                        background=c["tab_bg"], foreground=c["fg"])
-        style.map("TNotebook.Tab",
-                  background=[("selected", c["tab_active"]), ("active", c["hover"])],
-                  foreground=[("selected", c["fg"])])
-
-        # TPanedwindow
-        style.configure("TPanedwindow", background=c["border"], sashwidth=4, sashrelief="flat")
-
-        # TSeparator
-        style.configure("TSeparator", background=c["border"])
-
-        # TScale（阅读进度滑块）
-        style.configure("Seek.Horizontal.TScale", troughcolor=c["trough"],
-                        background=c["slider"], bordercolor=c["border"],
-                        lightcolor=c["slider"], darkcolor=c["slider_active"])
-        style.map("Seek.Horizontal.TScale",
-                  background=[("active", c["slider_active"])])
-        style.configure("TScale", troughcolor=c["trough"], background=c["slider"])
-
-        # TLabel/TFrame/TEntry
-        style.configure("TLabel", font=df, foreground=c["fg"])
-        style.configure("TFrame", background=c["bg"])
-        style.configure("TEntry", font=df, fieldbackground=c["field"],
-                        bordercolor=c["border"], padding=(4, 3))
-
-        # TCheckbutton/TRadiobutton
-        style.configure("TCheckbutton", font=df, background=c["field"], foreground=c["fg"])
-        style.map("TCheckbutton", background=[("active", c["hover"])])
-        style.configure("TRadiobutton", font=df, background=c["field"], foreground=c["fg"])
-
-        # tk 原生控件
-        self.root.option_add("*Menu.Font", df)
-        self.root.option_add("*Menu.activeBackground", c["hover"])
-        self.root.option_add("*Menu.activeForeground", c["fg"])
-        self.root.option_add("*Menu.background", c["field"])
-        self.root.option_add("*Menu.foreground", c["fg"])
-        self.root.option_add("*Menu.relief", "flat")
-        self.root.option_add("*Listbox.font", df)
-        self.root.option_add("*Listbox.selectBackground", c["selected"])
-        self.root.option_add("*Listbox.selectForeground", c["fg"])
-        self.root.option_add("*Listbox.background", c["field"])
-        self.root.option_add("*Listbox.foreground", c["fg"])
-        self.root.option_add("*Listbox.selectForeground", c["fg"])
-        self.root.option_add("*Button.foreground", c["fg"])
-        self.root.option_add("*Checkbutton.font", df)
-        self.root.option_add("*Checkbutton.activeBackground", c["hover"])
-        self.root.option_add("*Checkbutton.background", c["field"])
-        self.root.option_add("*Scrollbar.troughColor", c["trough"])
-        self.root.option_add("*Scrollbar.background", c["btn"])
-        self.root.option_add("*Scrollbar.activeBackground", c["hover"])
-        # 全局默认背景（对之后创建的弹窗生效）
-        self.root.option_add("*Frame.background", c["bg"])
-        self.root.option_add("*Label.background", c["bg"])
-        self.root.option_add("*Button.background", c["bg"])
-        self.root.option_add("*Toplevel.background", c["bg"])
-
-        # 主窗口背景
-        try:
-            self.root.configure(bg=c["bg"])
-        except Exception:
-            pass
-
-        # 递归设置所有已创建的 tk 容器背景（Frame/Label/Button/Toplevel）
-        _exclude = set()
-        for _attr in ("_overlay",):
-            _w = getattr(self, _attr, None)
-            if _w is not None:
-                try:
-                    _exclude.add(str(_w))
-                except Exception:
-                    pass
-
-        def _set_bg(w, color):
-            try:
-                if str(w) in _exclude:
-                    return  # 跳过全屏 overlay 及其子控件
-                wt = w.winfo_class()
-                if wt in ("Frame", "Label", "Button", "Toplevel"):
-                    w.configure(bg=color)
-                if wt == "Button":
-                    # tk.Button（非 ttk）文字色跟随主题
-                    try:
-                        w.configure(fg=c["fg"])
-                    except Exception:
-                        pass
-                if wt == "Listbox":
-                    # 目录列表：背景+文字色+选中色
-                    try:
-                        w.configure(bg=c["field"], fg=c["fg"],
-                                    selectbackground=c["selected"], selectforeground=c["fg"])
-                    except Exception:
-                        pass
-            except Exception:
-                pass
-            for ch in w.winfo_children():
-                _set_bg(ch, color)
-        try:
-            _set_bg(self.root, c["bg"])
-        except Exception:
-            pass
-
-        self.settings["ui_theme"] = name
-        self.storage.set_setting("ui_theme", name)
+    def _apply_ui_theme(self, name=None):
+        """应用全新深蓝夜幕皮肤（G·风暴夜幕），并让所有已开/新开窗口统一换肤。"""
+        apply_app_theme(self, name or self.settings.get("ui_theme", DEFAULT_UI_THEME))
     def restore_window(self):
         """单实例激活：把已有主窗口还原并置前（取消最小化 / 拉回前台）。"""
         try:
@@ -692,7 +560,7 @@ class NovelReaderBase:
                 self.root.after(400, lambda: apply_window_icon(self.root, icon))
             except Exception:
                 pass
-        self._apply_ui_theme(self.settings.get("ui_theme", "A·米黄暖读"))
+        self._apply_ui_theme(self.settings.get("ui_theme", DEFAULT_UI_THEME))
 
         # ---- 主体直接占满（书架下移到内层 PanedWindow，与目录/阅读区同层，避免挤占工具条） ----
         main = tk.Frame(self.root)
@@ -708,6 +576,9 @@ class NovelReaderBase:
         # 阅读区 + 书架 + 目录 用内层 PanedWindow（可拖拽调节宽度）
         self._inner_paned = ttk.Panedwindow(main, orient="horizontal")
         self._inner_paned.grid(row=1, column=0, sticky="nsew", pady=(6, 2))
+        self._sash_drag_idx = None
+        self._sash_guide = None
+        self._install_sash_drag()
 
         # 左侧：书架
         left = tk.Frame(self._inner_paned, width=280)
@@ -770,21 +641,26 @@ class NovelReaderBase:
         bottom.pack(side="bottom", fill="x")
         btn_row = tk.Frame(bottom)
         btn_row.pack(fill="x")
-        ttk.Button(btn_row, text=_T("＋ 添加书籍"), command=self._add_book).pack(fill="x", pady=2)
+        RoundButton(btn_row, text=_T("＋ 添加书籍"), command=self._add_book,
+                    stretch=True, height=30, padx=8).pack(fill="x", pady=2)
         # 同步拆两个方向（v2.3.2）：保存到云端 / 从云端读取；局域网优先、其次云端，共用串行队列
         sync_row = tk.Frame(bottom)
         sync_row.pack(fill="x")
-        self.btn_shelf_push = ttk.Button(sync_row, text=_T("保存到云端"),
-                                         command=lambda: self._sync_shelf_now("push"))
+        self.btn_shelf_push = RoundButton(sync_row, text=_T("保存到云端"),
+                                          command=lambda: self._sync_shelf_now("push"),
+                                          stretch=True, height=30, padx=8)
         self.btn_shelf_push.pack(side="left", fill="x", expand=True, pady=2, padx=(0, 2))
-        self.btn_shelf_pull = ttk.Button(sync_row, text=_T("从云端读取"),
-                                         command=lambda: self._sync_shelf_now("pull"))
+        self.btn_shelf_pull = RoundButton(sync_row, text=_T("从云端读取"),
+                                          command=lambda: self._sync_shelf_now("pull"),
+                                          stretch=True, height=30, padx=8)
         self.btn_shelf_pull.pack(side="left", fill="x", expand=True, pady=2, padx=(2, 0))
         back_row = tk.Frame(bottom)
         back_row.pack(fill="x")
-        ttk.Button(back_row, text=_T("备份书架"), command=self._backup_library).pack(
+        RoundButton(back_row, text=_T("备份书架"), command=self._backup_library,
+                    stretch=True, height=30, padx=8).pack(
             side="left", fill="x", expand=True, pady=2, padx=(0, 2))
-        ttk.Button(back_row, text=_T("还原书架"), command=self._restore_library).pack(
+        RoundButton(back_row, text=_T("还原书架"), command=self._restore_library,
+                    stretch=True, height=30, padx=8).pack(
             side="left", fill="x", expand=True, pady=2, padx=(2, 2))
         shelf_frame.pack(fill="both", expand=True, pady=(0, 4))
         self._shelf_visible = False
@@ -828,7 +704,9 @@ class NovelReaderBase:
             relief="flat",
             cursor="arrow",
         )
-        tscroll = self._make_scrollbar(read_frame, self._on_text_scrollbar)
+        tscroll = make_skin_scrollbar(read_frame, self._on_text_scrollbar,
+                                      style="Page.Vertical.TScrollbar")
+        self._text_scrollbar = tscroll
         self.text.configure(yscrollcommand=tscroll.set)
         tscroll.pack(side="right", fill="y")
         self.text.pack(side="left", fill="both", expand=True)
@@ -903,7 +781,10 @@ class NovelReaderBase:
         status.grid(row=2, column=0, sticky="ew", pady=(4, 0))
         self._seek_style = "Seek.Horizontal.TScale"
         self._ttk_style = ttk.Style(self.root)
-        self._ttk_style.configure(self._seek_style, troughcolor="#d8d8d8", background="#000000")
+        _sc = UI_THEMES.get(self.settings.get("ui_theme", DEFAULT_UI_THEME),
+                            UI_THEMES[DEFAULT_UI_THEME])
+        self._ttk_style.configure(self._seek_style, troughcolor=_sc["trough"],
+                                  background=_sc["slider"])
         self.progress_var = tk.DoubleVar(value=0)
         self._seeking = False
         self.progress_scale = ttk.Scale(
@@ -922,7 +803,7 @@ class NovelReaderBase:
         self.tts_cache_label = tk.Label(status, text="", fg="#3366aa", font=("微软雅黑", 9))
         self.tts_cache_label.pack(side="right", padx=(0, 12))
         # 右下角：整本语音缓存进度（如 整本缓存 120/500，可点击暂停/继续）
-        self.book_cache_label = tk.Label(status, text="", fg="#8a5a00", font=("微软雅黑", 9), cursor="hand2")
+        self.book_cache_label = tk.Label(status, text="", fg="#ffc857", font=("微软雅黑", 9), cursor="hand2")
         self.book_cache_label.pack(side="right", padx=(0, 12))
         self.book_cache_label.bind("<Button-1>", self._on_status_cache_click)
         self.total_label = tk.Label(status, text="", anchor="e")
@@ -956,67 +837,89 @@ class NovelReaderBase:
                                    command=self._exit_fullscreen)
         self._ov_exit.pack(side="right", padx=(0, 10), pady=4)
     def _build_toolbar(self, parent):
-        bar = tk.Frame(parent)
+        c = UI_THEMES.get(self.settings.get("ui_theme", DEFAULT_UI_THEME),
+                          UI_THEMES[DEFAULT_UI_THEME])
+        panel = c["panel"]
+        bar = tk.Frame(parent, bg=panel, highlightbackground=c["border"],
+                       highlightthickness=1)
         bar.grid(row=0, column=0, sticky="ew")
         self._toolbar = bar
+        btn_h = 33
 
-        # 统一小字灰色标签，避免与正文主题混淆
-        def _lbl(owner, text, fg="#6a6a6a"):
-            tk.Label(owner, text=_T(text), font=("微软雅黑", 9), fg=fg).pack(side="left")
+        def _lbl(owner, text, fg=None, font=None):
+            lb = tk.Label(owner, text=_T(text), bg=panel,
+                          fg=fg or c["muted"], font=font or ("微软雅黑", 9))
+            lb.pack(side="left")
+            return lb
+
+        def _vsep(owner, padx=6, pady=4):
+            sp = ttk.Separator(owner, orient="vertical")
+            sp.pack(side="left", fill="y", padx=padx, pady=pady)
+            return sp
 
         # ---- 第 1 行：书名 ----
-        row1 = tk.Frame(bar)
-        row1.pack(fill="x", pady=(3, 1))
-        self.title_label = tk.Label(row1, text=_T("未打开书籍"), font=("微软雅黑", 13, "bold"))
+        row1 = tk.Frame(bar, bg=panel)
+        row1.pack(fill="x", padx=6, pady=(4, 1))
+        self.title_label = tk.Label(row1, text=_T("未打开书籍"), bg=panel,
+                                    fg=c["title"], font=("微软雅黑", 13, "bold"))
         self.title_label.pack(side="left", padx=(0, 4))
 
-        # ---- 第 2 行：章节导航 + 书架/目录/设置 ----
-        row1b = tk.Frame(bar)
-        row1b.pack(fill="x", pady=1)
-        ttk.Button(row1b, text=_T("◀ 上一章"), width=8,
-                   command=lambda: self._goto_chapter(self.chapter_idx - 1)).pack(side="left", padx=1)
+        # ---- 第 2 行：章节导航 + 全屏/书架/目录/设置 ----
+        row1b = tk.Frame(bar, bg=panel)
+        row1b.pack(fill="x", padx=6, pady=2)
+        RoundButton(row1b, text=_T("◀ 上一章"), min_width=82, height=btn_h,
+                    command=lambda: self._goto_chapter(self.chapter_idx - 1)).pack(side="left", padx=1)
         self.chapter_cb = ttk.Combobox(row1b, state="readonly", width=24)
         self.chapter_cb.pack(side="left", padx=1)
         self.chapter_cb.bind("<<ComboboxSelected>>", self._on_chapter_cb)
-        ttk.Button(row1b, text=_T("下一章 ▶"), width=8,
-                   command=lambda: self._goto_chapter(self.chapter_idx + 1)).pack(side="left", padx=1)
-        right1 = tk.Frame(row1b)
-        right1.pack(side="right")
-        self.fullscreen_btn = ttk.Button(right1, text=_T("全屏"), width=6,
-                                         command=self._toggle_fullscreen)
-        self.fullscreen_btn.pack(side="left", padx=2)
-        ttk.Separator(right1, orient="vertical").pack(side="left", fill="y", padx=4)
-        ttk.Button(right1, text=_T("书架"), command=self._toggle_shelf).pack(side="left", padx=2)
-        self.toc_btn = ttk.Button(right1, text=_T("目录"), command=self._toggle_toc)
-        self.toc_btn.pack(side="left", padx=2)
-        ttk.Separator(right1, orient="vertical").pack(side="left", fill="y", padx=4)
-        _settings_btn = ttk.Button(right1, text=_T("设置"))
-        _settings_btn.pack(side="left", padx=2)
-        _settings_btn.bind("<Button-1>", lambda e: self._open_settings_menu(e))
+        RoundButton(row1b, text=_T("下一章 ▶"), min_width=82, height=btn_h,
+                    command=lambda: self._goto_chapter(self.chapter_idx + 1)).pack(side="left", padx=1)
 
-        # ---- 第 2 行：排版外观 ----
-        row2 = tk.Frame(bar)
-        row2.pack(fill="x", pady=1)
-        _lbl(row2, _T("排版"), fg="#999999")
-        ttk.Separator(row2, orient="vertical").pack(side="left", fill="y", padx=6)
-        _lbl(row2, _T("字体"))
+        right1 = tk.Frame(row1b, bg=panel)
+        right1.pack(side="right")
+        self.fullscreen_btn = RoundButton(right1, text=_T("全屏"), min_width=66, height=btn_h,
+                                          command=self._toggle_fullscreen)
+        self.fullscreen_btn.pack(side="left", padx=2)
+        _vsep(right1, padx=3, pady=4)
+        RoundButton(right1, text=_T("书架"), min_width=78, height=btn_h,
+                    command=self._toggle_shelf).pack(side="left", padx=2)
+        self.toc_btn = RoundButton(right1, text=_T("目录"), min_width=78, height=btn_h,
+                                   command=self._toggle_toc)
+        self.toc_btn.pack(side="left", padx=2)
+        _vsep(right1, padx=3, pady=4)
+        settings_btn = RoundButton(right1, text=_T("设置"), min_width=78, height=btn_h,
+                                   command=lambda: self._open_settings_menu())
+        settings_btn.pack(side="left", padx=2)
+
+        # ---- 第 3 行：排版外观 ----
+        row2 = tk.Frame(bar, bg=panel)
+        row2.pack(fill="x", padx=6, pady=2)
+        _lbl(row2, "排版", fg=c["dim"])
+        _vsep(row2)
+        _lbl(row2, "字体")
         self.font_cb = ttk.Combobox(row2, state="readonly", width=14)
         self.font_cb.pack(side="left", padx=(2, 8))
         self.font_cb.bind("<<ComboboxSelected>>", self._on_font_change)
 
-        _lbl(row2, _T("字号"))
-        ttk.Button(row2, text="－", width=2, command=lambda: self._change_font_size(-1)).pack(side="left", padx=1)
-        self.size_label = tk.Label(row2, text="17", width=3, font=("微软雅黑", 10))
+        _lbl(row2, "字号")
+        RoundButton(row2, text="－", min_width=36, height=btn_h, padx=6,
+                    command=lambda: self._change_font_size(-1)).pack(side="left", padx=1)
+        self.size_label = tk.Label(row2, text="17", width=3, bg=panel,
+                                   fg=c["fg"], font=("微软雅黑", 10))
         self.size_label.pack(side="left")
-        ttk.Button(row2, text="＋", width=2, command=lambda: self._change_font_size(1)).pack(side="left", padx=(1, 8))
+        RoundButton(row2, text="＋", min_width=36, height=btn_h, padx=6,
+                    command=lambda: self._change_font_size(1)).pack(side="left", padx=(1, 8))
 
-        _lbl(row2, _T("行距"))
-        ttk.Button(row2, text="－", width=2, command=lambda: self._change_line_spacing(-0.1)).pack(side="left", padx=1)
-        self.spacing_label = tk.Label(row2, text="1.5", width=3, font=("微软雅黑", 10))
+        _lbl(row2, "行距")
+        RoundButton(row2, text="－", min_width=36, height=btn_h, padx=6,
+                    command=lambda: self._change_line_spacing(-0.1)).pack(side="left", padx=1)
+        self.spacing_label = tk.Label(row2, text="1.5", width=3, bg=panel,
+                                      fg=c["fg"], font=("微软雅黑", 10))
         self.spacing_label.pack(side="left")
-        ttk.Button(row2, text="＋", width=2, command=lambda: self._change_line_spacing(0.1)).pack(side="left", padx=(1, 8))
+        RoundButton(row2, text="＋", min_width=36, height=btn_h, padx=6,
+                    command=lambda: self._change_line_spacing(0.1)).pack(side="left", padx=(1, 8))
 
-        _lbl(row2, _T("空行"))
+        _lbl(row2, "空行")
         self.paragraph_cb = ttk.Combobox(
             row2, state="readonly", width=9,
             values=[_T("不压缩"), _T("合并为一行"), _T("清理所有行")],
@@ -1024,19 +927,21 @@ class NovelReaderBase:
         self.paragraph_cb.pack(side="left", padx=(2, 8))
         self.paragraph_cb.bind("<<ComboboxSelected>>", self._on_paragraph_mode)
 
-        _lbl(row2, _T("书页"))
-        self.theme_cb = ttk.Combobox(row2, state="readonly", values=[_T(k) for k in THEMES], width=6)
+        _lbl(row2, "书页")
+        self.theme_cb = ttk.Combobox(row2, state="readonly", width=6,
+                                     values=[_T(k) for k in THEMES])
         self.theme_cb.pack(side="left", padx=(2, 0))
         self.theme_cb.bind("<<ComboboxSelected>>", self._on_theme_change)
-        ttk.Button(row2, text=_T("🔍 搜索"), command=self._open_search_dialog).pack(side="left", padx=(8, 0))
+        RoundButton(row2, text=_T("搜索"), min_width=74, height=btn_h,
+                    command=self._open_search_dialog).pack(side="left", padx=(8, 0))
 
-        # ---- 第 2b 行：阅读模式（分页 / 正文简繁）----
-        row2b = tk.Frame(bar)
-        row2b.pack(fill="x", pady=1)
-        _lbl(row2b, _T("阅读"), fg="#999999")
-        ttk.Separator(row2b, orient="vertical").pack(side="left", fill="y", padx=6)
+        # ---- 第 4 行：阅读模式（分页 / 正文简繁）----
+        row2b = tk.Frame(bar, bg=panel)
+        row2b.pack(fill="x", padx=6, pady=2)
+        _lbl(row2b, "阅读", fg=c["dim"])
+        _vsep(row2b)
 
-        _lbl(row2b, _T("翻页"))
+        _lbl(row2b, "翻页")
         self.page_cb = ttk.Combobox(
             row2b, state="readonly", width=12,
             values=[_T("滚动"), _T("翻页-无动画"), _T("翻页-滑动"), _T("翻页-覆盖")],
@@ -1044,7 +949,7 @@ class NovelReaderBase:
         self.page_cb.pack(side="left", padx=(2, 8))
         self.page_cb.bind("<<ComboboxSelected>>", self._on_page_mode_change)
 
-        _lbl(row2b, _T("简繁"))
+        _lbl(row2b, "简繁")
         self.convert_cb = ttk.Combobox(
             row2b, state="readonly", width=12,
             values=[_T("不转换"), _T("简体→繁体"), _T("繁体→简体")],
@@ -1056,11 +961,13 @@ class NovelReaderBase:
         self.tap_turn_chk = tk.Checkbutton(
             row2b, text=_T("点击翻页"), variable=self.tap_turn_var,
             command=self._on_tap_turn_toggle, font=("微软雅黑", 9),
+            bg=panel, fg=c["fg"], activebackground=panel, activeforeground=c["fg"],
+            selectcolor=c["field"], highlightthickness=0, bd=0,
         )
         self.tap_turn_chk.pack(side="left", padx=(0, 6))
 
-        ttk.Separator(row2b, orient="vertical").pack(side="left", fill="y", padx=8)
-        _lbl(row2b, _T("章节停顿"))
+        _vsep(row2b, padx=8)
+        _lbl(row2b, "章节停顿")
         self.chapter_gap_var = tk.DoubleVar(value=0.80)
         self.chapter_gap_scale = ttk.Scale(
             row2b, from_=0, to=2.0, variable=self.chapter_gap_var,
@@ -1068,67 +975,79 @@ class NovelReaderBase:
         )
         self.chapter_gap_scale.pack(side="left", padx=(2, 4))
         self.chapter_gap_scale.bind("<ButtonRelease-1>", self._on_chapter_gap_release)
-        self.chapter_gap_label = tk.Label(row2b, text="0.8s", width=5, font=("微软雅黑", 10))
+        self.chapter_gap_label = tk.Label(row2b, text="0.8s", width=5, bg=panel,
+                                          fg=c["fg"], font=("微软雅黑", 10))
         self.chapter_gap_label.pack(side="left")
 
-        # ---- 第 3 行：朗读控制 ----
-        row3 = tk.Frame(bar)
-        row3.pack(fill="x", pady=(1, 3))
-        _lbl(row3, _T("朗读"), fg="#999999")
-        ttk.Separator(row3, orient="vertical").pack(side="left", fill="y", padx=6)
-        self.tts_toggle_btn = ttk.Button(row3, text=_T("▶ 开始朗读"), command=self._tts_toggle)
+        # ---- 第 5 行：朗读控制 ----
+        row3 = tk.Frame(bar, bg=panel)
+        row3.pack(fill="x", padx=6, pady=2)
+        _lbl(row3, "朗读", fg=c["dim"])
+        _vsep(row3)
+        self.tts_toggle_btn = RoundButton(row3, text=_T("▶ 开始朗读"), kind="primary",
+                                          min_width=104, height=btn_h, command=self._tts_toggle)
         self.tts_toggle_btn.pack(side="left")
-        self.tts_stop_btn = ttk.Button(row3, text=_T("⏹ 结束"), command=self._tts_stop, state="disabled")
+        self.tts_stop_btn = RoundButton(row3, text=_T("⏹ 结束"), kind="danger",
+                                        min_width=78, height=btn_h, command=self._tts_stop)
+        self.tts_stop_btn.configure(state="disabled")
         self.tts_stop_btn.pack(side="left", padx=4)
-        self.tts_lyric_btn = ttk.Button(row3, text=_T("桌面模式"), command=self._toggle_lyric)
+        self.tts_lyric_btn = RoundButton(row3, text=_T("桌面模式"), min_width=88,
+                                         height=btn_h, command=self._toggle_lyric)
         self.tts_lyric_btn.pack(side="left", padx=(0, 4))
-        self.tts_status_label = tk.Label(row3, text="", fg="#c0392b")
+        self.tts_status_label = tk.Label(row3, text="", bg=panel, fg=c["error"],
+                                         font=("微软雅黑", 9), anchor="w")
         self.tts_status_label.pack(side="left", padx=(6, 0))
         self._status_timer = None
 
-        ttk.Separator(row3, orient="vertical").pack(side="left", fill="y", padx=8)
-        _lbl(row3, _T("语速"))
+        _vsep(row3, padx=8)
+        _lbl(row3, "语速")
         self.rate_var = tk.DoubleVar(value=200)
         # 语速用真实倍数标注（0.50×~2.00×）：Edge 实测倍数 ≈ rate/200，上限就是 +100%(2.00×)
-        self.rate_scale = ttk.Scale(row3, from_=_RATE_MIN, to=_RATE_MAX, variable=self.rate_var,
-                                     command=self._on_rate_change, length=110)
+        self.rate_scale = ttk.Scale(row3, from_=_RATE_MIN, to=_RATE_MAX,
+                                    variable=self.rate_var, command=self._on_rate_change,
+                                    length=110)
         self.rate_scale.pack(side="left", padx=(2, 4))
         self.rate_scale.bind("<ButtonRelease-1>", self._on_rate_release)
-        self.rate_label = tk.Label(row3, text="1.00×", width=5, font=("微软雅黑", 10))
+        self.rate_label = tk.Label(row3, text="1.00×", width=5, bg=panel,
+                                   fg=c["fg"], font=("微软雅黑", 10))
         self.rate_label.pack(side="left", padx=(0, 8))
 
-        _lbl(row3, _T("停顿"))
+        _lbl(row3, "停顿")
         self.gap_var = tk.DoubleVar(value=0.10)
         self.gap_scale = ttk.Scale(row3, from_=0, to=1.0, variable=self.gap_var,
-                                    command=self._on_gap_change, length=80)
+                                   command=self._on_gap_change, length=80)
         self.gap_scale.pack(side="left", padx=(2, 4))
         self.gap_scale.bind("<ButtonRelease-1>", self._on_gap_release)
-        self.gap_label = tk.Label(row3, text="0.10", width=4, font=("微软雅黑", 10))
+        self.gap_label = tk.Label(row3, text="0.10", width=4, bg=panel,
+                                  fg=c["fg"], font=("微软雅黑", 10))
         self.gap_label.pack(side="left", padx=(0, 8))
 
-        # ---- 第 4 行：音量/语音/缓存/定时 ----
-        row4 = tk.Frame(bar)
-        row4.pack(fill="x", pady=(0, 3))
-        _lbl(row4, _T("音量"))
+        # ---- 第 6 行：音量/语音/缓存/定时 ----
+        row4 = tk.Frame(bar, bg=panel)
+        row4.pack(fill="x", padx=6, pady=(2, 5))
+        _lbl(row4, "音量")
         self.volume_var = tk.DoubleVar(value=100)
         self.volume_scale = ttk.Scale(row4, from_=0, to=100, variable=self.volume_var,
                                        command=self._on_volume_change, length=110)
         self.volume_scale.pack(side="left", padx=(2, 4))
-        self.volume_label = tk.Label(row4, text="100", width=4, font=("微软雅黑", 10))
+        self.volume_label = tk.Label(row4, text="100", width=4, bg=panel,
+                                     fg=c["fg"], font=("微软雅黑", 10))
         self.volume_label.pack(side="left", padx=(0, 8))
 
-        _lbl(row4, _T("语音"))
+        _lbl(row4, "语音")
         self.voice_cb = ttk.Combobox(row4, state="readonly", width=34)
         self.voice_cb.pack(side="left", padx=(2, 0))
         self.voice_cb.bind("<<ComboboxSelected>>", self._on_voice_change)
         self.voice_cb["values"] = self._friendly_voices()
 
         # 整本语音缓存（Edge 神经语音）
-        self.tts_cache_btn = ttk.Button(row4, text=_T("整本缓存"), width=9, command=self._open_cache_dialog)
+        self.tts_cache_btn = RoundButton(row4, text=_T("整本缓存"), min_width=88,
+                                         height=btn_h, command=self._open_cache_dialog)
         self.tts_cache_btn.pack(side="left", padx=(10, 0))
 
         # 定时停止朗读（分钟）
-        self.timer_btn = ttk.Button(row4, text=_T("定时"), width=8, command=self._open_timer_dialog)
+        self.timer_btn = RoundButton(row4, text=_T("定时"), min_width=76,
+                                     height=btn_h, command=self._open_timer_dialog)
         self.timer_btn.pack(side="left", padx=(4, 0))
 
         # 工具条与阅读区之间的分隔线
@@ -1142,9 +1061,9 @@ class NovelReaderBase:
         self.settings["font_family"] = fam
         self.size_label.configure(text=str(self.settings.get("font_size", 17)))
         self.spacing_label.configure(text=f"{self.settings.get('line_spacing', 1.5):.1f}")
-        theme = self.settings.get("theme", "护眼")
+        theme = self.settings.get("theme", "夜间")
         if theme not in THEMES:
-            theme = "护眼"
+            theme = "夜间"
         self.theme_cb.set(_T(theme))
         self.rate_var.set(int(self.settings.get("tts_rate", 200)))
         self.rate_label.configure(text=_format_multiplier(self.settings.get("tts_rate", 200)))
@@ -1241,27 +1160,195 @@ class NovelReaderBase:
         self.text.tag_configure("tts", background=t["hl"])
         self._apply_scrollbar_theme(theme)
         self._apply_font()
+    def _pane_min_width(self, path):
+        try:
+            if path == str(self._left):
+                return 140
+            if path == str(getattr(self, "chapter_panel", None)):
+                return 150
+        except Exception:
+            pass
+        return 320
+
+    def _install_sash_drag(self):
+        """分隔条改为先拖引导线，松开后再一次性调整布局（不在拖动中重绘）。"""
+        p = self._inner_paned
+        p.bind("<ButtonPress-1>", self._sash_press, add="+")
+        p.bind("<B1-Motion>", self._sash_motion, add="+")
+        p.bind("<ButtonRelease-1>", self._sash_release, add="+")
+
+    def _sash_idx_at(self, x):
+        try:
+            panes = list(self._inner_paned.panes())
+            for i in range(len(panes) - 1):
+                pos = int(self._inner_paned.tk.call(str(self._inner_paned), "sashpos", i))
+                if pos - 3 <= x <= pos + 8:
+                    return i
+        except Exception:
+            pass
+        return None
+
+    def _sash_bounds(self, idx):
+        p = self._inner_paned
+        panes = [str(x) for x in p.panes()]
+        if idx < 0 or idx >= len(panes) - 1:
+            return 0, 0
+        total = max(p.winfo_width(), 1)
+        sw = 5
+        left_bound = 0 if idx == 0 else int(p.tk.call(str(p), "sashpos", idx - 1)) + sw
+        right_bound = total if idx == len(panes) - 2 else int(p.tk.call(str(p), "sashpos", idx + 1))
+        lo = left_bound + self._pane_min_width(panes[idx])
+        hi = right_bound - sw - self._pane_min_width(panes[idx + 1])
+        if lo > hi:
+            lo = hi = max(left_bound, min(right_bound - sw, (left_bound + right_bound - sw) // 2))
+        return lo, hi
+
+    def _sash_press(self, event):
+        idx = self._sash_idx_at(event.x)
+        if idx is None:
+            return None
+        lo, hi = self._sash_bounds(idx)
+        self._sash_drag_idx = idx
+        self._sash_drag_bounds = (lo, hi)
+        self._sash_guide = tk.Frame(self._inner_paned, width=2, bd=0, highlightthickness=0,
+                                    bg=UI_THEMES.get(self.settings.get("ui_theme", DEFAULT_UI_THEME),
+                                                     UI_THEMES[DEFAULT_UI_THEME]).get("accent", "#4da3ff"))
+        gx = max(lo, min(hi, event.x))
+        self._sash_guide.place(x=gx, y=0, relheight=1)
+        try:
+            self._sash_guide.lift()
+        except Exception:
+            pass
+        self._inner_paned.configure(cursor="sb_h_double_arrow")
+        return "break"
+
+    def _sash_motion(self, event):
+        if self._sash_drag_idx is None or self._sash_guide is None:
+            return None
+        lo, hi = getattr(self, "_sash_drag_bounds", (0, 0))
+        try:
+            gx = event.x
+        except Exception:
+            gx = 0
+        gx = max(lo, min(hi, gx))
+        self._sash_guide.place_configure(x=gx, y=0, relheight=1)
+        return "break"
+
+    def _sash_release(self, event):
+        if self._sash_drag_idx is None:
+            return None
+        idx = self._sash_drag_idx
+        lo, hi = getattr(self, "_sash_drag_bounds", (0, 0))
+        g = self._sash_guide
+        self._sash_drag_idx = None
+        self._sash_guide = None
+        try:
+            if g is not None:
+                gx = int(g.place_info().get("x", event.x))
+            else:
+                gx = event.x
+        except Exception:
+            gx = event.x
+        try:
+            if g is not None:
+                g.destroy()
+        except Exception:
+            pass
+        try:
+            self._inner_paned.configure(cursor="")
+            target = max(lo, min(hi, gx))
+            self._inner_paned.tk.call(str(self._inner_paned), "sashpos", idx, target)
+        except Exception:
+            pass
+        return "break"
+
+    def _clamp_inner_sashes(self):
+        p = getattr(self, "_inner_paned", None)
+        if p is None:
+            return
+        try:
+            if not p.winfo_exists():
+                return
+            panes = [str(x) for x in p.panes()]
+            n = len(panes) - 1
+            total = p.winfo_width()
+            if n <= 0 or total < 700:
+                return
+            sw = 5
+            cur = []
+            for i in range(n):
+                cur.append(int(p.tk.call(str(p), "sashpos", i)))
+            valid = all(0 < x < total for x in cur) and all(cur[i] < cur[i + 1] for i in range(n - 1))
+            # 新加窗格时 ttk 尚未完成布局，sashpos 可能为 0 或重叠：恢复默认宽度
+            if not valid:
+                widths = []
+                for path in panes:
+                    if path == str(self._left):
+                        widths.append(375)
+                    elif path == str(getattr(self, "chapter_panel", None)):
+                        widths.append(253)
+                    else:
+                        widths.append(0)
+                rest = total - sw * n - sum(widths)
+                if rest < 320 * widths.count(0):
+                    for i, path in enumerate(panes):
+                        if widths[i] == 375:
+                            widths[i] = 260
+                        elif widths[i] == 253:
+                            widths[i] = 220
+                    rest = total - sw * n - sum(widths)
+                read_cnt = max(1, widths.count(0))
+                widths = [max(200, rest // read_cnt) if w == 0 else w for w in widths]
+                pos = 0
+                for i in range(n):
+                    pos += widths[i] + sw
+                    try:
+                        p.tk.call(str(p), "sashpos", i, pos)
+                    except Exception:
+                        pass
+                return
+            mins = [self._pane_min_width(path) for path in panes]
+            total_min = sum(mins) + sw * n
+            if total < total_min:
+                scale = max(1, total - sw * n) / max(1, sum(mins))
+                mins = [max(40, int(m * scale)) for m in mins]
+            left = 0
+            for i in range(n):
+                right_min = sum(mins[i + 1:]) + sw * (n - i - 1)
+                lo = left + mins[i]
+                hi = total - right_min - sw
+                if lo > hi:
+                    lo = hi = max(left, min(total - sw, (left + total - sw) // 2))
+                x = max(lo, min(hi, cur[i]))
+                try:
+                    p.tk.call(str(p), "sashpos", i, x)
+                except Exception:
+                    pass
+                left = x + sw
+        except Exception:
+            pass
+
     def _make_scrollbar(self, parent, command, orient="vertical"):
-        from .constants import make_scrollbar as _ms
-        dark = (self.settings.get("page_theme", "白天") == "夜间")
-        sb = _ms(parent, command, orient=orient, dark=dark)
+        sb = make_skin_scrollbar(parent, command, orient)
         self._scrollbars.append(sb)
         return sb
     def _apply_scrollbar_theme(self, theme):
+        """阅读区正文滚动条跟随书页配色（侧栏/弹窗滚动条跟随 UI 皮肤）。"""
         dark = theme == "夜间"
-        # 滑块黑色（夜间用近黑色，保证在深色轨道上可见）
-        thumb = "#1f1f1f" if dark else "#000000"
-        trough = "#4a4a4a" if dark else "#d8d8d8"
-        for sb in getattr(self, "_scrollbars", []):
-            try:
-                sb.configure(bg=thumb, activebackground=thumb, troughcolor=trough)
-            except Exception:
-                pass
-        # 底部进度滑块同步配色
+        _c = UI_THEMES.get(self.settings.get("ui_theme", DEFAULT_UI_THEME),
+                           UI_THEMES[DEFAULT_UI_THEME])
+        thumb = _c["slider"] if dark else "#000000"
+        trough = _c["bg"] if dark else "#d8d8d8"
+        arrow = _c["muted"] if dark else "#666666"
         try:
-            self._ttk_style.configure(
-                self._seek_style, troughcolor=trough, background=thumb
-            )
+            st = ttk.Style(self.root)
+            st.configure("Page.Vertical.TScrollbar", troughcolor=trough,
+                         background=thumb, bordercolor=trough,
+                         lightcolor=thumb, darkcolor=thumb, arrowcolor=arrow,
+                         gripcount=0, arrowsize=10, relief="flat")
+            st.map("Page.Vertical.TScrollbar",
+                   background=[("active", _c["accent_hover"] if dark else "#333333")],
+                   arrowcolor=[("active", _c["title"] if dark else "#000000")])
         except Exception:
             pass
     def _apply_font(self):
@@ -1353,6 +1440,10 @@ class NovelReaderBase:
             self._on_media_keys_destroy()
         except Exception:
             pass
+        try:
+            self._on_winresize_destroy()
+        except Exception:
+            pass
         # 让常驻大小线程退出（daemon，唤醒一次即可自行返回），并停掉主线程轮询
         try:
             self._shelf_size_stop.set()
@@ -1400,6 +1491,7 @@ from .shortcuts_ui import ShortcutsMixin
 from .bookmark_ui import BookmarkMixin
 from .search_ui import SearchMixin
 from .media_keys import MediaKeysMixin
+from .winresize_freeze import WinResizeFreezeMixin
 from .engine_ui import EngineMixin
 from .sync_ui import SyncMixin
 from .stats_ui import StatsMixin
@@ -1420,6 +1512,7 @@ class NovelReaderApp(
     BookmarkMixin,
     SearchMixin,
     MediaKeysMixin,
+    WinResizeFreezeMixin,
     EngineMixin,
     SyncMixin,
     StatsMixin,

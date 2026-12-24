@@ -4,6 +4,8 @@ import time
 import tkinter as tk
 from tkinter import messagebox, ttk
 
+from .i18n import T as _T
+
 
 class BookmarkMixin:
     """书签：划线高亮 + 备注笔记；与目录共用同一面板，顶部“目录 / 书签”按钮切换。"""
@@ -109,9 +111,9 @@ class BookmarkMixin:
         dlg.bind("<Return>", do_save)
 
     def _dialog_bg(self):
-        from .constants import UI_THEMES
+        from .constants import DEFAULT_UI_THEME, UI_THEMES
         try:
-            return UI_THEMES.get(self.settings.get("ui_theme", "A·米黄暖读"), UI_THEMES["A·米黄暖读"])["bg"]
+            return UI_THEMES.get(self.settings.get("ui_theme", DEFAULT_UI_THEME), UI_THEMES[DEFAULT_UI_THEME])["bg"]
         except Exception:
             return "#FAF3E0"
 

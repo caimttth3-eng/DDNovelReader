@@ -296,7 +296,7 @@ class TtsMixin:
             self.tts_cache_btn.configure(text=_T("缓存中 {pct}%").format(pct=f"{pct:.0f}"))
             self.book_cache_label.configure(
                 text=_T("整本缓存 {done}/{total}（点击暂停）").format(done=done, total=total),
-                fg="#8a5a00",
+                fg="#ffc857",
                 font=("微软雅黑", 9),
             )
         elif state == "paused":
@@ -305,14 +305,14 @@ class TtsMixin:
             # 暂停：醒目加粗 + 高对比色提示
             self.book_cache_label.configure(
                 text=_T("⏸ 缓存已暂停 {done}/{total}（点击继续）").format(done=done, total=total),
-                fg="#c0392b",
+                fg="#ff8fa3",
                 font=("微软雅黑", 9, "bold"),
             )
         elif state == "done":
             self.tts_cache_btn.configure(text=_T("整本缓存"))
             self.book_cache_label.configure(
                 text=_T("整本缓存完成 {total} 句").format(total=total),
-                fg="#8a5a00",
+                fg="#ffc857",
                 font=("微软雅黑", 9),
             )
             if not getattr(self, "_book_cache_done_flashed", False):
@@ -320,10 +320,10 @@ class TtsMixin:
                 self._flash_status(_T("整本语音缓存完成，朗读将零网络延迟"))
         elif state == "cancelled":
             self.tts_cache_btn.configure(text=_T("整本缓存"))
-            self.book_cache_label.configure(text="", fg="#8a5a00", font=("微软雅黑", 9))
+            self.book_cache_label.configure(text="", fg="#ffc857", font=("微软雅黑", 9))
         else:
             self.tts_cache_btn.configure(text=_T("整本缓存"))
-            self.book_cache_label.configure(text="", fg="#8a5a00", font=("微软雅黑", 9))
+            self.book_cache_label.configure(text="", fg="#ffc857", font=("微软雅黑", 9))
     def _change_rate(self, delta):
         old_rate = int(self.settings.get("tts_rate", 200))
         new_rate = max(_RATE_MIN, min(_RATE_MAX, old_rate + delta))

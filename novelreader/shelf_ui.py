@@ -1,4 +1,4 @@
-﻿# -*- coding: utf-8 -*-
+# -*- coding: utf-8 -*-
 """书架界面：列表 / 排序 / 多选 / 右键 / 复制 / 删除音频缓存 / 书架开合（从 gui.py 拆分的 Mixin 之一）。"""
 import ctypes
 import os
@@ -27,6 +27,7 @@ from .i18n import T as _T
 from .constants import (
     THEMES,
     UI_THEMES,
+    DEFAULT_UI_THEME,
     FILE_TYPES,
     _PREFERRED_FONTS,
     CF_HDROP,
@@ -448,6 +449,10 @@ class ShelfMixin:
         else:
             self._inner_paned.insert(0, self._left, weight=0)
             self._shelf_visible = True
+        try:
+            self.root.after(80, self._clamp_inner_sashes)
+        except Exception:
+            pass
 
     # ---------- 书架备份 / 还原（一键导出 / 导入） ----------
     def _backup_library(self):
@@ -515,7 +520,7 @@ class ShelfMixin:
             except Exception:
                 pass
             try:
-                self._apply_ui_theme(new_settings.get("ui_theme", "A·米黄暖读"))
+                self._apply_ui_theme(new_settings.get("ui_theme", DEFAULT_UI_THEME))
             except Exception:
                 pass
             self._refresh_bookshelf()

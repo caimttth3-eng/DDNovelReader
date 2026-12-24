@@ -14,7 +14,8 @@ import tkinter as tk
 from tkinter import messagebox, ttk
 
 from .i18n import T as _T
-from .constants import UI_THEMES, make_scrollbar
+from .constants import DEFAULT_UI_THEME, UI_THEMES, make_scrollbar
+from .skin import make_skin_scrollbar
 from .storage import data_dir, lan_dir, migrate_legacy_lan_dir
 from .lan_server import (
     LanServer, DEFAULT_PORT, DEFAULT_USER, DEFAULT_REMOTE_DIR as LAN_REMOTE_DIR,
@@ -454,7 +455,7 @@ class _SyncDlg:
         self.top.transient(app.root)
         app._center_window(self.top)
         self._bg = UI_THEMES.get(
-            app.settings.get("ui_theme", "D·原生微调"), UI_THEMES["D·原生微调"])["bg"]
+            app.settings.get("ui_theme", DEFAULT_UI_THEME), UI_THEMES[DEFAULT_UI_THEME])["bg"]
         self.top.configure(bg=self._bg)
 
         self.q = queue.Queue()
@@ -515,7 +516,7 @@ class _SyncDlg:
 
         logbox = tk.Frame(self.top, bg=self._bg)
         logbox.pack(side="bottom", fill="x", **pad, pady=(0, 2))
-        sb = make_scrollbar(logbox, None)
+        sb = make_skin_scrollbar(logbox, None)
         sb.pack(side="right", fill="y")
         self.txt = tk.Text(
             logbox, height=4, wrap="word", font=("微软雅黑", 9),
@@ -536,7 +537,7 @@ class _SyncDlg:
     def _scroll_host(self, parent):
         """把页签内容放进可滚动容器（内容高于可视区时不裁切）。"""
         canvas = tk.Canvas(parent, bg=self._bg, highlightthickness=0, borderwidth=0)
-        vsb = make_scrollbar(parent, canvas.yview)
+        vsb = make_skin_scrollbar(parent, canvas.yview)
         vsb.pack(side="right", fill="y")
         canvas.pack(side="left", fill="both", expand=True)
         inner = tk.Frame(canvas, bg=self._bg)

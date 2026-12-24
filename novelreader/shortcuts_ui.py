@@ -1,4 +1,4 @@
-﻿# -*- coding: utf-8 -*-
+# -*- coding: utf-8 -*-
 """快捷键绑定 / 全屏模式 / 悬浮信息（从 gui.py 拆分的 Mixin 之一）。"""
 import queue
 import sys
@@ -223,6 +223,10 @@ class ShortcutsMixin:
                 if str(self.chapter_panel) not in pane_paths:
                     self._inner_paned.add(self.chapter_panel, weight=0)
                     self._chapter_panel_visible = True
+            try:
+                self.root.after(80, self._clamp_inner_sashes)
+            except Exception:
+                pass
         except Exception:
             pass
         try:

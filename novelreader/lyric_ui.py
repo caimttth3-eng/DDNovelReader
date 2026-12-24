@@ -22,9 +22,9 @@ EDGE = 7  # 边缘拉伸热区宽度
 ICON_VIEW = 44  # 按钮基准显示尺寸（触控友好）
 DEF_GEO = "1000x200+0+0"  # 默认：1000x200，初始定位屏幕左上角
 
-_N = "#D7DCE4"   # 常态（亮灰白）
+_N = "#C7D2F5"   # 常态（浅蓝白）
 _H = "#FFFFFF"   # hover（纯白）
-_A = "#4FC3F7"   # 激活（强调蓝）
+_A = "#3D8DFF"   # 激活（亮蓝）
 
 _icon_cache = {}
 
@@ -129,15 +129,15 @@ class LyricWindow:
     tts.is_playing()/is_paused()/set_volume()、_tts_toggle()、_change_volume(delta)、
     _add_bookmark_text(text)、_flash_status(msg)、book/chapter_idx/char_offset。"""
 
-    BG = "#1F2430"
-    FG = "#FFFFFF"
-    FG_SUB = "#C8CDD6"
-    ACCENT = "#4FC3F7"
-    BTN = "#3A4150"
-    BTN_HOVER = "#4C5568"
-    BTN_DIS = "#5A6272"
-    EDGE_N = "#39414F"
-    OUTLINE = "#101318"
+    BG = "#0a0f1e"
+    FG = "#eef2ff"
+    FG_SUB = "#7f8cb5"
+    ACCENT = "#3d8dff"
+    BTN = "#182246"
+    BTN_HOVER = "#22305e"
+    BTN_DIS = "#5b6790"
+    EDGE_N = "#24325f"
+    OUTLINE = "#050812"
 
     def __init__(self, root, host):
         self.root = root

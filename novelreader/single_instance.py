@@ -9,11 +9,16 @@
 误判防护：端口被非本软件占用时，第二个实例握手拿不到 ACK，同样退出
 （保证数据唯一性），并向 stderr 打印原因。
 """
+import os
 import socket
 import threading
 import time
 
-PORT = 47652
+# 可用环境变量覆盖单实例端口（用于构建产物冒烟验证 / 多环境隔离），默认 47652
+try:
+    PORT = int(os.environ.get("DDNR_SINGLE_INSTANCE_PORT") or 47652)
+except Exception:
+    PORT = 47652
 MAGIC = b"DDNR-ACTIVATE-V1"
 ACK = b"DDNR-ACK"
 

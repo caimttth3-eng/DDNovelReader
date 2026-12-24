@@ -25,6 +25,7 @@ from .storage import (
 )
 from .tts_engine import SpeechController
 from .i18n import T as _T
+from .skin import make_skin_scrollbar
 from .constants import (
     make_scrollbar,
     THEMES,
@@ -126,7 +127,7 @@ class DownloadMixin:
         tree.column("status", width=90, anchor="center")
         tree.column("progress", width=230, anchor="center")
         tree.column("size", width=110, anchor="center")
-        sb = make_scrollbar(frame, tree.yview)
+        sb = make_skin_scrollbar(frame, tree.yview)
         tree.configure(yscrollcommand=sb.set)
         tree.pack(side="left", fill="both", expand=True)
         sb.pack(side="right", fill="y")
@@ -781,7 +782,7 @@ class DownloadMixin:
         sel_frame = tk.Frame(win)
         sel_frame.pack(fill="both", expand=True, padx=12)
         lb = tk.Listbox(sel_frame, selectmode="extended", activestyle="dotbox", font=("微软雅黑", 9))
-        sb = make_scrollbar(sel_frame, lb.yview)
+        sb = make_skin_scrollbar(sel_frame, lb.yview)
         lb.configure(yscrollcommand=sb.set)
         lb.pack(side="left", fill="both", expand=True)
         sb.pack(side="right", fill="y")

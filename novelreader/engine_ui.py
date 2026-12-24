@@ -14,7 +14,8 @@ from tkinter import ttk, messagebox
 import urllib.parse
 
 from .i18n import T as _T
-from .constants import UI_THEMES, make_scrollbar
+from .constants import DEFAULT_UI_THEME, UI_THEMES, make_scrollbar
+from .skin import make_skin_scrollbar
 from .tts_engine import list_voicevox_speakers, list_vits_speakers
 
 
@@ -51,8 +52,11 @@ class _EngineDlg:
         self.top.minsize(1100, 640)
         self.top.transient(app.root)
         app._center_window(self.top)
-        self._bg = UI_THEMES.get(
-            app.settings.get("ui_theme", "D·原生微调"), UI_THEMES["D·原生微调"])["bg"]
+        _pal = UI_THEMES.get(
+            app.settings.get("ui_theme", DEFAULT_UI_THEME), UI_THEMES[DEFAULT_UI_THEME])
+        self._bg = _pal["bg"]
+        self._field = _pal["card"]
+        self._border = _pal["border"]
         self.top.configure(bg=self._bg)
 
         self.cfg = dict(app.settings.get("tts_engine_cfg") or {})
@@ -84,7 +88,7 @@ class _EngineDlg:
         left.pack(side="left", fill="y")
         self.engine_lb = tk.Listbox(left, width=38, height=16, activestyle="dotbox",
                                     font=("微软雅黑", 10), exportselection=False)
-        sb = make_scrollbar(left, self.engine_lb.yview)
+        sb = make_skin_scrollbar(left, self.engine_lb.yview)
         self.engine_lb.configure(yscrollcommand=sb.set)
         sb.pack(side="right", fill="y")
         self.engine_lb.pack(side="left", fill="y")
@@ -92,18 +96,18 @@ class _EngineDlg:
             self.engine_lb.insert("end", _T(label))
         self.engine_lb.bind("<<ListboxSelect>>", self._on_select)
 
-        self.right = tk.Frame(body, bg="#FFFFFF",
-                              highlightbackground="#DDE3EC", highlightthickness=1)
+        self.right = tk.Frame(body, bg=self._field,
+                              highlightbackground=self._border, highlightthickness=1)
         self.right.pack(side="left", fill="both", expand=True, padx=(10, 0))
 
         # 右侧可滚动：内容超出高度时出现滚动条
-        self._cfg_canvas = tk.Canvas(self.right, bg="#FFFFFF", highlightthickness=0)
-        sb_r = make_scrollbar(self.right, self._cfg_canvas.yview)
+        self._cfg_canvas = tk.Canvas(self.right, bg=self._field, highlightthickness=0)
+        sb_r = make_skin_scrollbar(self.right, self._cfg_canvas.yview)
         sb_r.pack(side="right", fill="y")
         self._cfg_canvas.pack(side="left", fill="both", expand=True)
         self._cfg_canvas.configure(yscrollcommand=sb_r.set)
 
-        self._cfg_inner = tk.Frame(self._cfg_canvas, bg="#FFFFFF")
+        self._cfg_inner = tk.Frame(self._cfg_canvas, bg=self._field)
         self._cfg_win = self._cfg_canvas.create_window(
             (0, 0), window=self._cfg_inner, anchor="nw")
 
@@ -141,31 +145,31 @@ class _EngineDlg:
         self._rows = {}
 
     def _row(self, parent, label, value=""):
-        tk.Label(parent, text=label, bg="#FFFFFF", font=("微软雅黑", 9)).pack(anchor="w", pady=(8, 2))
+        tk.Label(parent, text=label, bg=self._field, font=("微软雅黑", 9)).pack(anchor="w", pady=(8, 2))
         var = tk.StringVar(value=value)
         tk.Entry(parent, textvariable=var, width=52, font=("微软雅黑", 10)).pack(anchor="w", fill="x")
         return var
 
     def _note(self, parent, lines):
-        tk.Label(parent, text=lines, bg="#FFFFFF", fg="#8a8a8a", justify="left",
+        tk.Label(parent, text=lines, bg=self._field, fg="#8a8a8a", justify="left",
                  wraplength=440, font=("微软雅黑", 8)).pack(anchor="w", pady=(10, 0))
 
     def _proxy_row(self, parent, c):
         """每个引擎独立的代理开关：勾选后填地址才生效，留空则直连。"""
         use = tk.BooleanVar(value=bool(c.get("proxy")))
         addr = tk.StringVar(value=c.get("proxy", ""))
-        row = tk.Frame(parent, bg="#FFFFFF")
+        row = tk.Frame(parent, bg=self._field)
         row.pack(anchor="w", pady=(10, 0))
 
         def _toggle():
             e.configure(state="normal" if use.get() else "disabled")
 
-        tk.Checkbutton(row, variable=use, bg="#FFFFFF",
+        tk.Checkbutton(row, variable=use, bg=self._field,
                        text=_T("使用代理（海外引擎需要）"),
                        command=_toggle, font=("微软雅黑", 9)).pack(side="left")
         e = tk.Entry(row, textvariable=addr, width=22, font=("微软雅黑", 9))
         e.pack(side="left", padx=(8, 0))
-        tk.Label(row, text="http://127.0.0.1:7890", bg="#FFFFFF",
+        tk.Label(row, text="http://127.0.0.1:7890", bg=self._field,
                  fg="#aaaaaa", font=("微软雅黑", 8)).pack(side="left", padx=(4, 0))
         if not use.get():
             e.configure(state="disabled")
@@ -196,7 +200,7 @@ class _EngineDlg:
         if kind == "voicevox":
             self._rows["base"] = self._row(inner, _T("服务地址"), c.get("base", "http://127.0.0.1:50021"))
             self._rows["speaker_name"] = tk.StringVar()
-            row = tk.Frame(inner, bg="#FFFFFF")
+            row = tk.Frame(inner, bg=self._field)
             row.pack(fill="x", pady=(8, 2))
             self.speaker_cb = ttk.Combobox(row, state="readonly", width=34)
             self.speaker_cb.pack(side="left")
@@ -215,7 +219,7 @@ class _EngineDlg:
         if kind == "vits":
             self._rows["base"] = self._row(inner, _T("服务地址"), c.get("base", "http://127.0.0.1:9880"))
             self._rows["lang"] = self._row(inner, _T("语言（zh/en/ja/ko）"), c.get("lang", "zh"))
-            row = tk.Frame(inner, bg="#FFFFFF")
+            row = tk.Frame(inner, bg=self._field)
             row.pack(fill="x", pady=(8, 2))
             self.speaker_cb = ttk.Combobox(row, state="readonly", width=34)
             self.speaker_cb.pack(side="left")
@@ -233,7 +237,7 @@ class _EngineDlg:
 
         if kind == "google":
             self._rows["lang_var"] = tk.StringVar(value=c.get("lang", "zh-CN"))
-            tk.Label(inner, text=_T("语言"), bg="#FFFFFF", font=("微软雅黑", 9)).pack(anchor="w", pady=(8, 2))
+            tk.Label(inner, text=_T("语言"), bg=self._field, font=("微软雅黑", 9)).pack(anchor="w", pady=(8, 2))
             self.lang_cb = ttk.Combobox(inner, state="readonly", width=30)
             self.lang_cb["values"] = [f"{_T(n)} ({k})" for k, n in _GOOGLE_LANGS]
             cur = next((f"{_T(n)} ({k})" for k, n in _GOOGLE_LANGS if k == c.get("lang", "zh-CN")), None)
@@ -296,9 +300,9 @@ class _EngineDlg:
                     self.app.storage.set_setting("gptsovits_root", d)
                     self.app.settings["gptsovits_root"] = d
 
-            tk.Label(inner, text=_T("GPT-SoVITS 根目录"), bg="#FFFFFF",
+            tk.Label(inner, text=_T("GPT-SoVITS 根目录"), bg=self._field,
                      font=("微软雅黑", 9)).pack(anchor="w", pady=(6, 2))
-            root_fr = tk.Frame(inner, bg="#FFFFFF")
+            root_fr = tk.Frame(inner, bg=self._field)
             root_fr.pack(fill="x", anchor="w")
             tk.Entry(root_fr, textvariable=self._rows["root"], width=46,
                      font=("微软雅黑", 10), state="readonly").pack(side="left", padx=(0, 6))
@@ -392,11 +396,11 @@ class _EngineDlg:
                 else:
                     _svc_status.set(_T("启动中，若长时间无响应请检查所选目录是否正确"))
 
-            btn_fr = tk.Frame(inner, bg="#FFFFFF")
+            btn_fr = tk.Frame(inner, bg=self._field)
             btn_fr.pack(anchor="w", pady=(8, 0))
             ttk.Button(btn_fr, text=_T("一键启动语音服务"), command=_start_svc).pack(side="left")
             ttk.Button(btn_fr, text=_T("停止服务"), command=_stop_svc).pack(side="left", padx=(8, 0))
-            tk.Label(btn_fr, textvariable=_svc_status, bg="#FFFFFF", fg="#2F7D32",
+            tk.Label(btn_fr, textvariable=_svc_status, bg=self._field, fg="#2F7D32",
                      font=("微软雅黑", 9)).pack(side="left", padx=(10, 0))
 
             def _pick(title, exts, key, initialdir=None):
@@ -416,9 +420,9 @@ class _EngineDlg:
                             self._rows["voice"].set(name)
 
             def _path_row(label, val, exts, key):
-                tk.Label(inner, text=label, bg="#FFFFFF",
+                tk.Label(inner, text=label, bg=self._field,
                          font=("微软雅黑", 9)).pack(anchor="w", pady=(6, 2))
-                fr = tk.Frame(inner, bg="#FFFFFF")
+                fr = tk.Frame(inner, bg=self._field)
                 fr.pack(fill="x", anchor="w")
                 e = tk.Entry(fr, width=46, font=("微软雅黑", 10))
                 e.pack(side="left", padx=(0, 6))

@@ -413,13 +413,13 @@ class ReaderMixin:
         except Exception:
             return
         top.title(_T("插图预览"))
-        top.configure(bg="#181818")
+        top.configure(bg="#0a0f1e")
         top.geometry("%dx%d+%d+%d" % (win_w, win_h, max(0, (sw - win_w) // 2), max(0, (sh - win_h) // 2)))
         try:
             top.transient(self.root)
         except Exception:
             pass
-        cv = tk.Canvas(top, bg="#181818", highlightthickness=0, width=win_w, height=win_h, cursor="hand2")
+        cv = tk.Canvas(top, bg="#0a0f1e", highlightthickness=0, width=win_w, height=win_h, cursor="hand2")
         cv.pack(fill="both", expand=True)
         state = {"zoom": 1.0}
 
@@ -1874,6 +1874,10 @@ class ReaderMixin:
         else:
             self._inner_paned.add(self.chapter_panel, weight=0)
             self._chapter_panel_visible = True
+        try:
+            self.root.after(80, self._clamp_inner_sashes)
+        except Exception:
+            pass
     def _handle_tts_event(self, evt):
         t = evt["type"]
         # 唯一权威：事件必须属于当前会话令牌。跳句 / 停止会推进令牌，旧会话

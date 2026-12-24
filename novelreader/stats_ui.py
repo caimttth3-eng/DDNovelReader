@@ -9,7 +9,7 @@ import tkinter as tk
 from tkinter import ttk
 
 from .i18n import T as _T
-from .constants import UI_THEMES
+from .constants import DEFAULT_UI_THEME, UI_THEMES
 from .stats import StatsStore, split_duration, split_chars
 
 SPEAK_TICK_MS = 5000        # 朗读心跳：5 秒一次
@@ -173,14 +173,15 @@ class _StatsDlg:
 
     def __init__(self, app):
         self.app = app
-        self._bg = UI_THEMES.get(
-            app.settings.get("ui_theme", "D·原生微调"), UI_THEMES["D·原生微调"])["bg"]
-        self._card_bg = "#FFFFFF"
-        self._border = "#DDE3EC"
-        self._main_fg = "#1A1B1C"
-        self._sub_fg = "#7A7F87"
-        self._accent = "#4C7BD9"
-        self._accent_light = "#C9D8F2"
+        _pal = UI_THEMES.get(
+            app.settings.get("ui_theme", DEFAULT_UI_THEME), UI_THEMES[DEFAULT_UI_THEME])
+        self._bg = _pal["bg"]
+        self._card_bg = _pal["card"]
+        self._border = _pal["border"]
+        self._main_fg = _pal["title"]
+        self._sub_fg = _pal["muted"]
+        self._accent = _pal["accent"]
+        self._accent_light = _pal["selected"]
 
         self.top = tk.Toplevel(app.root)
         self.top.title(_T("阅读统计"))
@@ -347,7 +348,7 @@ class _StatsDlg:
             today_idx = -1
         mx = max([x["speak"] for x in week] + [0.0])
         # 基线
-        c.create_line(pad_l, h - pad_b, w - pad_r, h - pad_b, fill="#E6EAF1")
+        c.create_line(pad_l, h - pad_b, w - pad_r, h - pad_b, fill=self._border)
         if mx <= 0:
             c.create_text(w / 2, pad_t + plot_h / 2, text=_T("本周还没有朗读记录"),
                           fill=self._sub_fg, font=("微软雅黑", 9))
