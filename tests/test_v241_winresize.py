@@ -111,6 +111,34 @@ def main():
     check("panes width sane", app._left.winfo_width() >= 140 and app.text.winfo_width() >= 320,
           (app._left.winfo_width(), app.text.winfo_width()))
 
+    # 3.5) 最大化/还原：先原生隐藏主体只露主题底色，布局绘制完成后恢复显示
+    u32 = ctypes.windll.user32
+    u32.IsWindowVisible.argtypes = [ctypes.c_void_p]
+    u32.IsWindowVisible.restype = ctypes.c_bool
+    root.state("normal")
+    for _ in range(15):
+        root.update()
+        time.sleep(0.008)
+    root.state("zoomed")
+    check("maximize hides main natively", bool(getattr(app, "_wr_sys_hidden", False)),
+          getattr(app, "_wr_sys_hidden", None))
+    check("maximize main not visible during cover",
+          not u32.IsWindowVisible(int(app._wr_main_hwnd)))
+    for _ in range(40):
+        root.update()
+        time.sleep(0.01)
+    check("maximize restores main after render",
+          (not app._wr_sys_hidden) and u32.IsWindowVisible(int(app._wr_main_hwnd)))
+    check("maximized state kept", root.state() == "zoomed", root.state())
+    root.state("normal")
+    check("restore hides main natively", bool(app._wr_sys_hidden))
+    for _ in range(40):
+        root.update()
+        time.sleep(0.01)
+    check("restore shows main after render",
+          (not app._wr_sys_hidden) and u32.IsWindowVisible(int(app._wr_main_hwnd)))
+    check("restored state kept", root.state() == "normal", root.state())
+
     # 4) 清理不报错
     app._on_winresize_destroy()
     root.destroy()

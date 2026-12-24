@@ -17,6 +17,7 @@
 """
 import ctypes
 import sys
+import time
 import tkinter as tk
 
 try:
@@ -28,8 +29,15 @@ except Exception:  # pragma: no cover
 _WM_SIZE = 0x0005
 _WM_ENTERSIZEMOVE = 0x0231
 _WM_EXITSIZEMOVE = 0x0232
+_SIZE_RESTORED = 0
+_SIZE_MINIMIZED = 1
+_SIZE_MAXIMIZED = 2
+_SW_HIDE = 0
+_SW_SHOW = 5
 _SUBCLASS_ID = 0x5752  # 'WR'
 _POLL_MS = 8
+# 最大化/还原后停留多少秒再显示主体：等 Tk 把新尺寸的布局和绘制全部排完
+_SYS_SHOW_DELAY = 0.09
 
 
 class WinResizeFreezeMixin:
@@ -44,7 +52,32 @@ class WinResizeFreezeMixin:
         self._wr_cover = None
         self._wr_main_pack = None
         self._wr_subclass = None
+        # 最大化/还原时：在 Tk 收到 WM_SIZE 之前先原生隐藏主体 HWND，
+        # 只露出 root 的主题底色，等 Tk 排完布局并绘制完成再一次性显示。
+        self._wr_sys_hidden = False
+        self._wr_sys_show_at = 0.0
+        self._wr_was_maximized = False
+        self._wr_main_hwnd = 0
+        self._wr_top_hwnd = 0
+        try:
+            main = getattr(self, "_main", None)
+            if main is not None:
+                self._wr_main_hwnd = int(main.winfo_id())
+        except Exception:
+            self._wr_main_hwnd = 0
         if _WIN:
+            try:
+                u32 = ctypes.windll.user32
+                u32.GetAncestor.argtypes = [wt.HWND, wt.UINT]
+                u32.GetAncestor.restype = wt.HWND
+                u32.IsZoomed.argtypes = [wt.HWND]
+                u32.IsZoomed.restype = wt.BOOL
+                rid = int(self.root.winfo_id())
+                top = int(u32.GetAncestor(rid, 2) or rid)  # GA_ROOT
+                self._wr_top_hwnd = top
+                self._wr_was_maximized = bool(u32.IsZoomed(top))
+            except Exception:
+                self._wr_top_hwnd = 0
             try:
                 self._wr_subclass_init()
             except Exception:
@@ -68,8 +101,21 @@ class WinResizeFreezeMixin:
                 if msg == _WM_ENTERSIZEMOVE:
                     self._wr_size_move = True
                 elif msg == _WM_SIZE:
+                    wp_int = int(wp or 0)
+                    is_zoomed = self._wr_is_zoomed()
                     if self._wr_size_move:
                         self._wr_pending_freeze = True
+                        self._wr_was_maximized = is_zoomed
+                    elif wp_int != _SIZE_MINIMIZED:
+                        # 真实最大化按钮 wParam=2；Tk state('zoomed') 的 WM_SIZE
+                        # wParam 可能是 0，所以统一用 IsZoomed 判断状态翻转。
+                        if is_zoomed != self._wr_was_maximized:
+                            if not self._wr_frozen:
+                                self._wr_hide_main_native()
+                        elif is_zoomed:
+                            # 已最大化状态再次收到 WM_SIZE：继续压住主体，延后显示
+                            self._wr_sys_show_at = time.monotonic() + _SYS_SHOW_DELAY
+                        self._wr_was_maximized = is_zoomed
                 elif msg == _WM_EXITSIZEMOVE:
                     self._wr_size_move = False
                     self._wr_pending_unfreeze = True
@@ -90,11 +136,63 @@ class WinResizeFreezeMixin:
         self._wr_subclass_hwnd = hwnd
         self._wr_subclass = True
 
+    def _wr_is_zoomed(self):
+        hwnd = getattr(self, "_wr_top_hwnd", 0)
+        if not hwnd:
+            return False
+        try:
+            return bool(ctypes.windll.user32.IsZoomed(hwnd))
+        except Exception:
+            return False
+
+    def _wr_hide_main_native(self):
+        """原生隐藏主体子窗口（不碰 Tk API），此刻窗口里只剩 root 的主题底色。"""
+        hwnd = getattr(self, "_wr_main_hwnd", 0)
+        if not hwnd:
+            return False
+        try:
+            user32 = ctypes.windll.user32
+            user32.ShowWindow.argtypes = [wt.HWND, ctypes.c_int]
+            user32.ShowWindow.restype = wt.BOOL
+            user32.ShowWindow(hwnd, _SW_HIDE)
+            self._wr_sys_hidden = True
+            self._wr_sys_show_at = time.monotonic() + _SYS_SHOW_DELAY
+            return True
+        except Exception:
+            return False
+
+    def _wr_show_main_native(self):
+        """布局绘制完成后一次性显示主体，避免最大化瞬间露出黑色未绘制控件。"""
+        hwnd = getattr(self, "_wr_main_hwnd", 0)
+        try:
+            self.root.update_idletasks()
+        except Exception:
+            pass
+        if hwnd:
+            try:
+                user32 = ctypes.windll.user32
+                user32.ShowWindow.argtypes = [wt.HWND, ctypes.c_int]
+                user32.ShowWindow.restype = wt.BOOL
+                user32.ShowWindow(hwnd, _SW_SHOW)
+            except Exception:
+                pass
+        self._wr_sys_hidden = False
+        try:
+            self.root.update()
+        except Exception:
+            pass
+        try:
+            self.root.after(30, self._clamp_inner_sashes)
+        except Exception:
+            pass
+
     def _wr_poll(self):
         if not getattr(self, "_wr_polling", False):
             return
         try:
-            if self._wr_pending_unfreeze:
+            if self._wr_sys_hidden and time.monotonic() >= self._wr_sys_show_at:
+                self._wr_show_main_native()
+            elif self._wr_pending_unfreeze:
                 self._wr_pending_unfreeze = False
                 self._wr_pending_freeze = False
                 if self._wr_frozen:
@@ -111,6 +209,8 @@ class WinResizeFreezeMixin:
 
     # ---------- 冻结 / 恢复 ----------
     def _winresize_freeze(self):
+        if getattr(self, "_wr_sys_hidden", False):
+            self._wr_show_main_native()
         main = getattr(self, "_main", None)
         if main is None or not main.winfo_exists():
             return
