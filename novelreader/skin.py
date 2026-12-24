@@ -224,9 +224,46 @@ def _apply_round_native_button(widget, c, container_bg):
             widget._dd_round_wait = True
             widget.bind("<Configure>", _on_native_btn_configure, add="+")
         if not widget.winfo_ismapped():
+            # 弹窗里的按钮常在 Toplevel 映射前就被套皮，按钮自身不一定会再收到
+            # <Configure>；安排一次延迟重试，映射并完成布局后再贴圆角底图。
+            if not getattr(widget, "_dd_round_retry", False):
+                widget._dd_round_retry = True
+                if not getattr(widget, "_dd_round_destroy_bind", False):
+                    widget._dd_round_destroy_bind = True
+                    def _cancel_round_retry(_e=None, w=widget):
+                        rid = getattr(w, "_dd_round_retry_id", None)
+                        if rid is not None:
+                            try:
+                                w.after_cancel(rid)
+                            except Exception:
+                                pass
+                            try:
+                                w._dd_round_retry_id = None
+                            except Exception:
+                                pass
+                        try:
+                            w._dd_round_retry = False
+                        except Exception:
+                            pass
+                    widget.bind("<Destroy>", _cancel_round_retry, add="+")
+                def _retry_round():
+                    try:
+                        widget._dd_round_retry_id = None
+                        widget._dd_round_retry = False
+                        if widget.winfo_exists():
+                            _apply_round_native_button(widget, _ACTIVE_PALETTE,
+                                                       _parent_bg(widget.master))
+                    except Exception:
+                        pass
+                try:
+                    widget._dd_round_retry_id = widget.after(40, _retry_round)
+                except Exception:
+                    widget._dd_round_retry = False
             return
         w, h = widget.winfo_width(), widget.winfo_height()
         if w < 4 or h < 4:
+            return
+        if getattr(widget, "_dd_btn_size", None) == (w, h) and widget.cget("image"):
             return
         master = widget.winfo_toplevel()
         kind = getattr(widget, "_dd_kind", "normal")
@@ -254,7 +291,7 @@ def _apply_round_native_button(widget, c, container_bg):
             st = "normal"
         widget.configure(image=disabled if st == "disabled" else normal,
                          compound="center", relief="flat", bd=0,
-                         highlightthickness=0, padx=0, pady=0, bg=container_bg,
+                         width=w, height=h, padx=0, pady=0, bg=container_bg,
                          activebackground=container_bg, cursor="hand2")
         if not getattr(widget, "_dd_round_hover", False):
             widget._dd_round_hover = True
@@ -795,10 +832,6 @@ def _style_frame(widget, app, c, container_bg):
 
 
 def _style_tree_tags(widget, c):
-    try:
-        tags = widget.tag_configure()
-    except Exception:
-        tags = ()
     known = {
         "caching": (c["link"], ""),
         "paused": (c["error"], ""),
@@ -807,14 +840,15 @@ def _style_tree_tags(widget, c):
         "cur": (c["title"], c["selected"]),
     }
     for tag, (fg, bg) in known.items():
-        if tag in tags:
-            try:
-                if bg:
-                    widget.tag_configure(tag, foreground=fg, background=bg)
-                else:
-                    widget.tag_configure(tag, foreground=fg, background="")
-            except Exception:
-                pass
+        try:
+            # ttk.Treeview.tag_configure 必须带 tag 名（无参调用会抛 TypeError），
+            # 直接按约定标签名重设颜色即可（不存在的标签建立后也只会闲置）。
+            if bg:
+                widget.tag_configure(tag, foreground=fg, background=bg)
+            else:
+                widget.tag_configure(tag, foreground=fg, background="")
+        except Exception:
+            pass
 
 
 def style_widget_tree(widget, app, c, container_bg=None, excluded=None, version=None):
@@ -851,6 +885,19 @@ def style_widget_tree(widget, app, c, container_bg=None, excluded=None, version=
         return
     container_cls = ("Tk", "Toplevel", "Frame", "Labelframe", "Canvas")
     if already:
+        if cls == "Button":
+            # 普通 tk.Button 的圆角底图要等布局完成才有真实宽高，首次套皮时
+            # 可能尚未映射；已处理过版本后仍需补贴一次。
+            try:
+                if widget.winfo_ismapped():
+                    size = (widget.winfo_width(), widget.winfo_height())
+                    if size[0] >= 4 and size[1] >= 4 and (
+                            not widget.cget("image")
+                            or getattr(widget, "_dd_btn_size", None) != size):
+                        _apply_round_native_button(widget, c, _parent_bg(widget.master))
+            except Exception:
+                pass
+            return
         if cls in container_cls:
             child_bg = _parent_bg(widget)
             for child in list(widget.winfo_children()):

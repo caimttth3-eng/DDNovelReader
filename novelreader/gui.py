@@ -1030,6 +1030,7 @@ class NovelReaderBase:
         self.volume_scale = ttk.Scale(row4, from_=0, to=100, variable=self.volume_var,
                                        command=self._on_volume_change, length=110)
         self.volume_scale.pack(side="left", padx=(2, 4))
+        self.volume_scale.bind("<ButtonRelease-1>", self._on_volume_release)
         self.volume_label = tk.Label(row4, text="100", width=4, bg=panel,
                                      fg=c["fg"], font=("微软雅黑", 10))
         self.volume_label.pack(side="left", padx=(0, 8))

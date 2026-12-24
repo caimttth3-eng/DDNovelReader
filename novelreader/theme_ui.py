@@ -79,9 +79,103 @@ class ThemeMixin:
     def _on_volume_change(self, val):
         v = int(float(val))
         self.volume_label.configure(text=str(v))
-        self.tts.set_volume(v)
         self.settings["volume"] = v
-        self.storage.set_setting("volume", v)
+        # 音频会话设置（Core Audio）和写配置都不便宜：
+        # 拖动过程中只更新数字，最多约 16 次/秒异步应用音量；落盘延后，
+        # 松手时立刻应用最终值并保存，避免拖动卡顿。
+        if getattr(self, "_vol_apply_job", None) is None:
+            try:
+                self._vol_apply_job = self.root.after(60, self._apply_volume_live)
+            except Exception:
+                self._vol_apply_job = None
+        if getattr(self, "_vol_save_job", None) is not None:
+            try:
+                self.root.after_cancel(self._vol_save_job)
+            except Exception:
+                pass
+        try:
+            self._vol_save_job = self.root.after(450, self._save_volume_setting)
+        except Exception:
+            self._vol_save_job = None
+
+    def _apply_volume_live(self):
+        self._vol_apply_job = None
+        try:
+            self.tts.set_volume(int(self.settings.get("volume", 100)))
+        except Exception:
+            pass
+
+    def _save_volume_setting(self):
+        self._vol_save_job = None
+        try:
+            self.storage.set_setting("volume", int(self.settings.get("volume", 100)))
+        except Exception:
+            pass
+
+    def _save_setting_debounced(self, key, delay=350):
+        """滑块拖动中不反复写整份配置，静置片刻再落盘。"""
+        jobs = getattr(self, "_setting_save_jobs", None)
+        if jobs is None:
+            jobs = {}
+            self._setting_save_jobs = jobs
+        old = jobs.get(key)
+        if old is not None:
+            try:
+                self.root.after_cancel(old)
+            except Exception:
+                pass
+        def _do_save(k=key):
+            jobs.pop(k, None)
+            try:
+                self.storage.set_setting(k, self.settings.get(k))
+            except Exception:
+                pass
+        try:
+            jobs[key] = self.root.after(delay, _do_save)
+        except Exception:
+            jobs[key] = None
+
+    def _flush_setting_save(self, key):
+        jobs = getattr(self, "_setting_save_jobs", None) or {}
+        job = jobs.pop(key, None)
+        if job is not None:
+            try:
+                self.root.after_cancel(job)
+            except Exception:
+                pass
+        try:
+            self.storage.set_setting(key, self.settings.get(key))
+        except Exception:
+            pass
+
+    def _on_volume_release(self, event=None):
+        for attr in ("_vol_apply_job", "_vol_save_job"):
+            job = getattr(self, attr, None)
+            if job is not None:
+                try:
+                    self.root.after_cancel(job)
+                except Exception:
+                    pass
+                setattr(self, attr, None)
+        try:
+            v = int(round(float(self.volume_var.get())))
+        except Exception:
+            v = int(self.settings.get("volume", 100))
+        v = max(0, min(100, v))
+        self.settings["volume"] = v
+        try:
+            self.volume_var.set(v)
+        except Exception:
+            pass
+        self.volume_label.configure(text=str(v))
+        try:
+            self.tts.set_volume(v)
+        except Exception:
+            pass
+        try:
+            self.storage.set_setting("volume", v)
+        except Exception:
+            pass
     def _on_rate_change(self, val):
         # 语速按真实倍数走：内部仍存 100~400 整数标度（缓存目录按 pct 分），界面显示 0.50×~2.00×
         try:
@@ -92,9 +186,10 @@ class ThemeMixin:
         self.rate_label.configure(text=_format_multiplier(rate))
         self.tts.set_rate(rate)
         self.settings["tts_rate"] = rate
-        self.storage.set_setting("tts_rate", rate)
+        self._save_setting_debounced("tts_rate")
     def _on_rate_release(self, event):
-        """松开语速滑块时检查缓存不匹配。"""
+        """松开语速滑块时落盘并检查缓存不匹配。"""
+        self._flush_setting_save("tts_rate")
         try:
             if self._has_any_book_cache():
                 from tkinter import messagebox
@@ -106,9 +201,10 @@ class ThemeMixin:
         self.gap_label.configure(text=f"{v:.2f}")
         self.tts.set_sentence_gap(v)
         self.settings["tts_sentence_gap"] = v
-        self.storage.set_setting("tts_sentence_gap", v)
+        self._save_setting_debounced("tts_sentence_gap")
     def _on_gap_release(self, event):
-        """松开停顿滑块时检查缓存不匹配。"""
+        """松开停顿滑块时落盘并检查缓存不匹配。"""
+        self._flush_setting_save("tts_sentence_gap")
         try:
             if self._has_any_book_cache():
                 from tkinter import messagebox

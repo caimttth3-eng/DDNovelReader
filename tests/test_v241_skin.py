@@ -164,6 +164,10 @@ def main():
     primary_btn = tk.Button(top, text="主按钮", bg="#2a7fff", fg="#ffffff",
                             command=lambda: hits.append(4))
     primary_btn.pack()
+    tree_tv = ttk.Treeview(top, columns=("a",), show="headings")
+    tree_tv.heading("a", text="列")
+    tree_tv.tag_configure("cur", background="#e6effb")
+    tree_tv.pack()
     ttk_btn = ttk.Button(top, text="ttk按钮", command=lambda: hits.append(3))
     ttk_btn.pack()
     btn.configure(text="新文字", state="disabled")
@@ -185,6 +189,15 @@ def main():
     check("新弹窗 Text 自动改用深色输入框", str(txt.cget("bg")).lower() == G["field"], txt.cget("bg"))
     check("弹窗普通 tk.Button 自动套圆角底图", bool(str(native_btn.cget("image"))),
           native_btn.cget("image"))
+    check("弹窗普通 tk.Button 套皮后不塌成 width 字符数像素宽",
+          int(native_btn.winfo_width()) >= 80 and int(native_btn.winfo_height()) >= 24
+          and getattr(native_btn, "_dd_btn_size", None) ==
+          (int(native_btn.winfo_width()), int(native_btn.winfo_height())),
+          (native_btn.winfo_width(), native_btn.winfo_height(),
+           getattr(native_btn, "_dd_btn_size", None)))
+    check("弹窗 Treeview cur 标签改为主题选中底色",
+          str(tree_tv.tag_configure("cur", "background")).lower() == G["selected"].lower(),
+          tree_tv.tag_configure("cur", "background"))
     native_btn.invoke()
     check("弹窗普通 tk.Button 点击回调正常", hits.count(2) == 1, hits)
     st = ttk.Style(root)

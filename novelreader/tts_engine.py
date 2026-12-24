@@ -3114,20 +3114,41 @@ def _mci_set_volume(volume_0_100):
     _mci_send(f"setaudio {_MCI_ALIAS} volume to {v}")
 
 
+_VOL_CTL_TLS = threading.local()
+
+
 def _set_process_volume(volume_0_100):
-    """通过 Windows Core Audio 设置当前进程音量（0-100）。优先使用 pycaw。"""
+    """通过 Windows Core Audio 设置当前进程音量（0-100）。优先使用 pycaw。
+
+    拖动音量条时每帧都会调用，缓存当前线程的 ISimpleAudioVolume，
+    避免每次都枚举全部音频会话（实测每次 35~45ms 造成拖动卡顿）。
+    """
     ok, AudioUtilities, ISimpleAudioVolume = _load_pycaw()
     if not ok:
         return False
     try:
         volume = max(0.0, min(1.0, volume_0_100 / 100.0))
+        vol = getattr(_VOL_CTL_TLS, "ctl", None)
+        if vol is not None:
+            try:
+                vol.SetMasterVolume(volume, None)
+                return True
+            except Exception:
+                _VOL_CTL_TLS.ctl = None
+        # 当前进程还没开始发声时不存在音频会话，枚举一次约 40ms；
+        # 1.5 秒内不重复枚举，避免空闲时拖音量条反复阻塞主线程。
+        now = time.monotonic()
+        if now - getattr(_VOL_CTL_TLS, "no_session_at", -10.0) < 1.5:
+            return False
         pid = ctypes.windll.kernel32.GetCurrentProcessId()
         sessions = AudioUtilities.GetAllSessions()
         for s in sessions:
             if s.ProcessId == pid:
                 vol = s._ctl.QueryInterface(ISimpleAudioVolume)
                 vol.SetMasterVolume(volume, None)
+                _VOL_CTL_TLS.ctl = vol
                 return True
+        _VOL_CTL_TLS.no_session_at = now
         return False
     except Exception:
         return False
