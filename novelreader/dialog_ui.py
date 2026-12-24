@@ -12,6 +12,7 @@ import webbrowser
 import tkinter.font as tkfont
 from tkinter import filedialog, messagebox, ttk
 
+from . import dpi as _dpi
 from . import __version__, book_loader
 from .storage import (
     Storage,
@@ -345,8 +346,9 @@ class DialogMixin:
         def _fit_window():
             """按 body 真实请求尺寸贴合窗口并居中（内容变高时窗口跟着长）。"""
             top.update_idletasks()
-            _w = min(max(body.winfo_reqwidth() + 20, 620), int(top.winfo_screenwidth() * 0.94))
-            _h = min(body.winfo_reqheight() + 26, int(top.winfo_screenheight() * 0.94))
+            _w = min(max(body.winfo_reqwidth() + _dpi.px(top, 20), _dpi.px(top, 620)),
+                     int(top.winfo_screenwidth() * 0.94))
+            _h = min(body.winfo_reqheight() + _dpi.px(top, 26), int(top.winfo_screenheight() * 0.94))
             top.geometry(f"{_w}x{_h}")
             self._center_window(top)
 
@@ -373,8 +375,8 @@ class DialogMixin:
 
         top = tk.Toplevel(self.root)
         top.title(_T("快捷键说明"))
-        top.geometry("560x620")
-        top.minsize(440, 420)
+        _dpi.geometry(top, "560x620")
+        _dpi.minsize(top, 440, 420)
         top.transient(self.root)
         self._center_window(top)
         _bg = UI_THEMES.get(self.settings.get("ui_theme", DEFAULT_UI_THEME), UI_THEMES[DEFAULT_UI_THEME])["bg"]
@@ -397,8 +399,8 @@ class DialogMixin:
 
         top = tk.Toplevel(self.root)
         top.title(_T("更新记录"))
-        top.geometry("640x620")
-        top.minsize(500, 420)
+        _dpi.geometry(top, "640x620")
+        _dpi.minsize(top, 500, 420)
         top.transient(self.root)
         self._center_window(top)
         _bg = UI_THEMES.get(self.settings.get("ui_theme", DEFAULT_UI_THEME), UI_THEMES[DEFAULT_UI_THEME])["bg"]
@@ -430,8 +432,8 @@ class DialogMixin:
 
         top = tk.Toplevel(self.root)
         top.title(f"{_T('关于')} {version_info.APP_NAME}")
-        top.geometry("660x560")
-        top.minsize(560, 480)
+        _dpi.geometry(top, "660x560")
+        _dpi.minsize(top, 560, 480)
         top.transient(self.root)
         self._center_window(top)
         _bg = UI_THEMES.get(self.settings.get("ui_theme", DEFAULT_UI_THEME), UI_THEMES[DEFAULT_UI_THEME])["bg"]
@@ -548,8 +550,8 @@ class DialogMixin:
 
         # 按内容自适应大小并居中（长文本已换行，窗口刚好放下内容）
         top.update_idletasks()
-        _w = min(max(top.winfo_reqwidth(), 620), int(top.winfo_screenwidth() * 0.94))
-        _h = min(top.winfo_reqheight() + 24, int(top.winfo_screenheight() * 0.94))
+        _w = min(max(top.winfo_reqwidth(), _dpi.px(top, 620)), int(top.winfo_screenwidth() * 0.94))
+        _h = min(top.winfo_reqheight() + _dpi.px(top, 24), int(top.winfo_screenheight() * 0.94))
         top.geometry(f"{_w}x{_h}")
         self._center_window(top)
         self._about_win = top
@@ -589,7 +591,7 @@ class DialogMixin:
             col.pack(side="left", padx=10)
             try:
                 img = Image.open(_asset(key)).convert("RGB")
-                nh = 210
+                nh = _dpi.px(top, 210)
                 nw = max(1, round(img.width * nh / img.height))
                 img = img.resize((nw, nh), Image.LANCZOS)
                 photo = ImageTk.PhotoImage(img)
@@ -606,8 +608,9 @@ class DialogMixin:
                   cursor="hand2").pack(pady=(12, 16))
 
         top.update_idletasks()
-        _w = min(max(top.winfo_reqwidth() + 40, 480), int(top.winfo_screenwidth() * 0.94))
-        _h = min(top.winfo_reqheight() + 30, int(top.winfo_screenheight() * 0.94))
+        _w = min(max(top.winfo_reqwidth() + _dpi.px(top, 40), _dpi.px(top, 480)),
+                 int(top.winfo_screenwidth() * 0.94))
+        _h = min(top.winfo_reqheight() + _dpi.px(top, 30), int(top.winfo_screenheight() * 0.94))
         top.geometry(f"{_w}x{_h}")
         self._center_window(top)
         top.focus_set()
@@ -617,8 +620,8 @@ class DialogMixin:
         top = tk.Toplevel(self.root)
         top._dd_skip_skin = True  # 弹窗内是七套主题的配色预览，不能被当前皮肤统一覆盖
         top.title(_T("主题选择"))
-        top.geometry("680x360")
-        top.minsize(480, 260)
+        _dpi.geometry(top, "680x360")
+        _dpi.minsize(top, 480, 260)
         top.transient(self.root)
         cur = UI_THEMES.get(self.settings.get("ui_theme", DEFAULT_UI_THEME), UI_THEMES[DEFAULT_UI_THEME])
         top.configure(bg=cur["bg"])
@@ -684,8 +687,10 @@ class DialogMixin:
 
         top.update_idletasks()
         sw, sh = top.winfo_screenwidth(), top.winfo_screenheight()
-        w = min(max(680, int(top.winfo_reqwidth()) + 16), max(480, sw - 60))
-        h = min(max(360, int(top.winfo_reqheight()) + 12), max(300, int(sh * 0.9)))
+        w = min(max(_dpi.px(top, 680), int(top.winfo_reqwidth()) + _dpi.px(top, 16)),
+                max(_dpi.px(top, 480), sw - _dpi.px(top, 60)))
+        h = min(max(_dpi.px(top, 360), int(top.winfo_reqheight()) + _dpi.px(top, 12)),
+                max(_dpi.px(top, 300), int(sh * 0.9)))
         top.geometry(f"{w}x{h}")
         self._center_window(top)
         top.focus_set()
@@ -778,7 +783,7 @@ class DialogMixin:
         """定时停止播放：以分钟为单位自填数字，到点自动停止。"""
         dlg = tk.Toplevel(self.root)
         dlg.title(_T("定时停止朗读"))
-        dlg.geometry("340x180")
+        _dpi.geometry(dlg, "340x180")
         dlg.resizable(False, False)
         dlg.transient(self.root)
         self._center_window(dlg)
@@ -839,7 +844,7 @@ class DialogMixin:
             return
         dlg = tk.Toplevel(self.root)
         dlg.title(_T("跳转到进度"))
-        dlg.geometry("300x150")
+        _dpi.geometry(dlg, "300x150")
         dlg.resizable(False, False)
         dlg.transient(self.root)
         self._center_window(dlg)

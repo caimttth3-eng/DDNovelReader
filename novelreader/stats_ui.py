@@ -8,6 +8,7 @@ import time
 import tkinter as tk
 from tkinter import ttk
 
+from . import dpi as _dpi
 from .i18n import T as _T
 from .constants import DEFAULT_UI_THEME, UI_THEMES
 from .stats import StatsStore, split_duration, split_chars
@@ -185,8 +186,8 @@ class _StatsDlg:
 
         self.top = tk.Toplevel(app.root)
         self.top.title(_T("阅读统计"))
-        self.top.geometry("860x792")
-        self.top.minsize(800, 740)
+        _dpi.geometry(self.top, "860x792")
+        _dpi.minsize(self.top, 800, 740)
         self.top.transient(app.root)
         app._center_window(self.top)
         self.top.configure(bg=self._bg)

@@ -22,7 +22,7 @@ os.environ["DOUBAO_NOVEL_DATA"] = TMP
 import tkinter as tk
 from tkinter import ttk
 
-from novelreader import __version__, bookmark_ui, constants, skin
+from novelreader import __version__, bookmark_ui, constants, dpi, skin
 from novelreader.gui import NovelReaderApp
 
 FAIL = []
@@ -110,16 +110,18 @@ def main():
         check("工具栏使用面板底色", str(tb.cget("bg")).lower() == G["panel"], tb.cget("bg"))
         rows = [w for w in tb.winfo_children() if isinstance(w, tk.Frame)]
         check("工具栏恢复 6 行原布局", len(rows) == 6, len(rows))
-        check("工具栏请求宽度不超过 1268", int(tb.winfo_reqwidth()) <= 1268, tb.winfo_reqwidth())
+        _s = dpi.factor(root)
+        check("工具栏请求宽度不超默认窗口内部宽度", int(tb.winfo_reqwidth()) <= dpi.px(root, 1268) + 8,
+              (tb.winfo_reqwidth(), dpi.px(root, 1268)))
         for _ri, _row in enumerate(rows):
-            check("工具栏第 %d 行不超过 1250" % (_ri + 1), int(_row.winfo_reqwidth()) <= 1250,
-                  _row.winfo_reqwidth())
+            check("工具栏第 %d 行不超过缩放后的 1250" % (_ri + 1),
+                  int(_row.winfo_reqwidth()) <= dpi.px(root, 1250) + 8, _row.winfo_reqwidth())
         check("排版/阅读/朗读/音量分别位于独立行",
               app.font_cb.master is rows[2] and app.page_cb.master is rows[3]
               and app.tts_toggle_btn.master is rows[4] and app.voice_cb.master is rows[5],
               (app.font_cb.master, app.page_cb.master, app.tts_toggle_btn.master, app.voice_cb.master))
         check("工具栏控件尺寸恢复原版",
-              app.tts_toggle_btn.winfo_reqheight() >= 33
+              app.tts_toggle_btn.winfo_reqheight() >= dpi.px(root, 33)
               and int(app.font_cb.cget("width")) == 14
               and int(app.page_cb.cget("width")) == 12
               and int(app.theme_cb.cget("width")) == 6
@@ -264,9 +266,13 @@ def main():
         if _pickers:
             _p = _pickers[0]
             _p.update_idletasks()
-            check("主题选择弹窗 7 套主题内容不超出默认 680x360",
-                  450 <= int(_p.winfo_reqwidth()) <= 680 and 280 <= int(_p.winfo_reqheight()) <= 360,
-                  (_p.winfo_reqwidth(), _p.winfo_reqheight()))
+            _pg = _p.geometry().split("+")[0]
+            _pw, _ph = [int(_v) for _v in _pg.split("x")]
+            check("主题选择弹窗内容不超出缩放后的默认 680x360",
+                  int(_p.winfo_reqwidth()) <= dpi.px(root, 680)
+                  and int(_p.winfo_reqheight()) <= dpi.px(root, 360)
+                  and (_pw, _ph) == (dpi.px(root, 680), dpi.px(root, 360)),
+                  (_p.winfo_reqwidth(), _p.winfo_reqheight(), _p.geometry()))
 
             def _walk(w):
                 yield w

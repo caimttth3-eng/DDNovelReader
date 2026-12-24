@@ -13,6 +13,7 @@ import tkinter as tk
 from tkinter import ttk, messagebox
 import urllib.parse
 
+from . import dpi as _dpi
 from .i18n import T as _T
 from .constants import DEFAULT_UI_THEME, UI_THEMES, make_scrollbar
 from .skin import make_skin_scrollbar
@@ -48,8 +49,8 @@ class _EngineDlg:
         self.app = app
         self.top = tk.Toplevel(app.root)
         self.top.title(_T("语音引擎"))
-        self.top.geometry("1280x720")
-        self.top.minsize(1100, 640)
+        _dpi.geometry(self.top, "1280x720")
+        _dpi.minsize(self.top, 1100, 640)
         self.top.transient(app.root)
         app._center_window(self.top)
         _pal = UI_THEMES.get(

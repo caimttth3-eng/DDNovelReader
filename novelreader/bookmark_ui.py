@@ -4,6 +4,7 @@ import time
 import tkinter as tk
 from tkinter import messagebox, ttk
 
+from . import dpi as _dpi
 from .i18n import T as _T
 
 
@@ -65,7 +66,7 @@ class BookmarkMixin:
         # 备注输入框：默认文本 = 选中文字前 30 字，用户可直接点“确定”
         dlg = tk.Toplevel(self.root)
         dlg.title(_T("添加书签"))
-        dlg.geometry("460x240")
+        _dpi.geometry(dlg, "460x240")
         dlg.resizable(False, False)
         dlg.transient(self.root)
         self._center_window(dlg)

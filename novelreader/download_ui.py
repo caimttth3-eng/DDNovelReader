@@ -12,6 +12,7 @@ import webbrowser
 import tkinter.font as tkfont
 from tkinter import filedialog, messagebox, ttk
 
+from . import dpi as _dpi
 from . import __version__, book_loader
 from .content_key import format_multiplier as _format_multiplier
 from .storage import (
@@ -96,8 +97,8 @@ class DownloadMixin:
 
         win = tk.Toplevel(self.root)
         win.title(_T("整本缓存管理（多书）"))
-        win.geometry("880x600")
-        win.minsize(720, 460)
+        _dpi.geometry(win, "880x600")
+        _dpi.minsize(win, 720, 460)
         win.transient(self.root)
         self._center_window(win)
         self._cache_dlg = win
@@ -436,8 +437,8 @@ class DownloadMixin:
             pass
         win = tk.Toplevel(self.root)
         win.title(_T("缓存验证结果"))
-        win.geometry("660x500")
-        win.minsize(580, 360)
+        _dpi.geometry(win, "660x500")
+        _dpi.minsize(win, 580, 360)
         win.transient(self.root)
         self._center_window(win)
         tk.Label(win, text=_T("整本语音缓存验证结果（按当前分章 / 音色 / 语速重建任务列表，与磁盘逐句比对）"),
@@ -513,7 +514,7 @@ class DownloadMixin:
             return
         dlg = tk.Toplevel(self._cache_dlg)
         dlg.title(_T("合并音频"))
-        dlg.geometry("320x150")
+        _dpi.geometry(dlg, "320x150")
         dlg.resizable(False, False)
         dlg.transient(self._cache_dlg)
         self._center_window(dlg)
@@ -552,7 +553,7 @@ class DownloadMixin:
 
         win = tk.Toplevel(self.root)
         win.title(_T("整本合并") if mode == "whole" else _T("单张合并"))
-        win.geometry("640x360")
+        _dpi.geometry(win, "640x360")
         win.resizable(False, False)
         win.transient(self.root)
         self._center_window(win)
@@ -749,8 +750,8 @@ class DownloadMixin:
 
         win = tk.Toplevel(self.root)
         win.title(_T("整本语音缓存 - 章节选择"))
-        win.geometry("660x740")
-        win.minsize(600, 620)
+        _dpi.geometry(win, "660x740")
+        _dpi.minsize(win, 600, 620)
         win.transient(self.root)
         self._center_window(win)
         self._cache_book_dlg = win

@@ -12,6 +12,7 @@ import webbrowser
 import tkinter.font as tkfont
 from tkinter import filedialog, messagebox, ttk
 
+from . import dpi as _dpi
 from . import __version__, book_loader
 from . import chapterizer  # 分章异常诊断与人工重切（2026-10-17）
 from .storage import (
@@ -184,7 +185,7 @@ class ImportMixin:
         # 弹确认窗口
         dlg = tk.Toplevel(self.root)
         dlg.title(_T("文件较大"))
-        dlg.geometry("480x220")
+        _dpi.geometry(dlg, "480x220")
         dlg.resizable(False, False)
         dlg.transient(self.root)
         self._center_window(dlg)
@@ -238,7 +239,7 @@ class ImportMixin:
         """重复书籍确认框。返回 None=取消 / "overwrite"=覆盖 / "reparse"=重新预处理。"""
         dlg = tk.Toplevel(self.root)
         dlg.title(_T("重复书籍"))
-        dlg.geometry("460x200")
+        _dpi.geometry(dlg, "460x200")
         dlg.resizable(False, False)
         dlg.transient(self.root)
         self._center_window(dlg)
@@ -332,7 +333,7 @@ class ImportMixin:
         """手动输入章节标题关键词的输入框。返回标记字符串或 None。"""
         dlg = tk.Toplevel(self.root)
         dlg.title(_T("手动分章"))
-        dlg.geometry("480x200")
+        _dpi.geometry(dlg, "480x200")
         dlg.resizable(False, False)
         dlg.transient(self.root)
         self._center_window(dlg)
@@ -395,7 +396,7 @@ class ImportMixin:
         """重新预处理：后台线程强制重新解析分章，带进度窗，避免百万字假死。"""
         win = tk.Toplevel(self.root)
         win.title(_T("重新预处理"))
-        win.geometry("380x130")
+        _dpi.geometry(win, "380x130")
         win.resizable(False, False)
         win.transient(self.root)
         self._center_window(win)
@@ -497,7 +498,7 @@ class ImportMixin:
                 force_reparse = {b for _, b in dups}
         win = tk.Toplevel(self.root)
         win.title(_T("正在导入"))
-        win.geometry("400x140")
+        _dpi.geometry(win, "400x140")
         win.resizable(False, False)
         win.transient(self.root)
         self._center_window(win)
@@ -545,7 +546,7 @@ class ImportMixin:
         """批量导入中重复书籍的确认框。返回 None=取消 / "overwrite" / "reparse"。"""
         dlg = tk.Toplevel(self.root)
         dlg.title(_T("重复书籍"))
-        dlg.geometry("460x190")
+        _dpi.geometry(dlg, "460x190")
         dlg.resizable(False, False)
         dlg.transient(self.root)
         self._center_window(dlg)

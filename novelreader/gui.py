@@ -13,6 +13,7 @@ import tkinter.font as tkfont
 from tkinter import filedialog, messagebox, ttk
 
 from . import __version__, book_loader
+from . import dpi as _dpi
 from .storage import (
     Storage,
     cache_dir,
@@ -254,10 +255,13 @@ class NovelReaderBase:
                 return p
         return None
     def _default_geometry(self):
-        """默认窗口 1280x720 并居中显示。"""
+        """默认窗口 1280x720（按系统 DPI 缩放）并居中显示。"""
         try:
-            w, h = 1280, 720
+            w = _dpi.px(self.root, 1280)
+            h = _dpi.px(self.root, 720)
             sw, sh = self.root.winfo_screenwidth(), self.root.winfo_screenheight()
+            w = min(w, max(640, sw - 40))
+            h = min(h, max(420, sh - 80))
             x = max(0, (sw - w) // 2)
             y = max(0, (sh - h) // 2)
             return f"{w}x{h}+{x}+{y}"
@@ -279,7 +283,8 @@ class NovelReaderBase:
             return self._default_geometry()
         try:
             from .winpos import fit as _fit_geo
-            geo = _fit_geo(self.settings.get("window_geometry", ""), 800, 500,
+            geo = _fit_geo(self.settings.get("window_geometry", ""),
+                           _dpi.px(self.root, 800), _dpi.px(self.root, 500),
                            self.root.winfo_screenwidth(), self.root.winfo_screenheight(), "")
         except Exception:
             geo = ""
@@ -298,7 +303,7 @@ class NovelReaderBase:
                 from .winpos import fit as _fit_geo, current as _cur_geo
                 self.root.update_idletasks()
                 raw = _cur_geo(self.root) or self.root.geometry()
-                geo = _fit_geo(raw, 800, 500,
+                geo = _fit_geo(raw, _dpi.px(self.root, 800), _dpi.px(self.root, 500),
                                self.root.winfo_screenwidth(), self.root.winfo_screenheight(), "")
                 if geo:
                     self.settings["window_geometry"] = geo

@@ -13,6 +13,7 @@ import tkinter as tk
 import tkinter.font as tkfont
 from tkinter import ttk
 
+from . import dpi as _dpi
 from .constants import DEFAULT_UI_THEME, UI_THEMES
 
 
@@ -364,9 +365,10 @@ class RoundButton(tk.Canvas):
                  padx=11, height=28, min_width=0, stretch=False, **kw):
         self._palette = _ACTIVE_PALETTE
         self._font_spec = font
-        self._padx = padx
-        self._height = height
-        self._min_w = min_width
+        self._scale = _dpi.factor(parent)
+        self._padx = _dpi.px(parent, padx)
+        self._height = _dpi.px(parent, height)
+        self._min_w = _dpi.px(parent, min_width)
         self._kind = kind
         self._text = str(text)
         self._state = "normal"
@@ -376,7 +378,7 @@ class RoundButton(tk.Canvas):
         self._stretch = bool(stretch)
         self._actual_w = 0
         bg = _parent_bg(parent)
-        super().__init__(parent, height=height, width=max(10, min_width),
+        super().__init__(parent, height=self._height, width=max(10, self._min_w),
                          bg=bg, highlightthickness=0, bd=0, cursor="hand2", **kw)
         self._width_px = self._calc_width()
         try:
@@ -410,10 +412,24 @@ class RoundButton(tk.Canvas):
                 self._font_spec = kw.pop(key)
                 changed_text = True
             elif key == "min_width":
-                self._min_w = int(kw.pop(key))
+                self._min_w = _dpi.px(self, int(kw.pop(key)))
                 changed_text = True
+            elif key == "height":
+                self._height = _dpi.px(self, int(kw.pop(key)))
+                try:
+                    super().configure(height=self._height)
+                except Exception:
+                    pass
+                changed_text = True
+            elif key == "padx":
+                val = kw.pop(key)
+                try:
+                    self._padx = _dpi.px(self, int(val))
+                    changed_text = True
+                except Exception:
+                    pass
             elif key in ("bg", "background", "fg", "foreground", "activebackground",
-                         "activeforeground", "relief", "width", "padx", "pady",
+                         "activeforeground", "relief", "width", "pady",
                          "anchor", "justify", "wraplength"):
                 # 旧代码常把 ttk 按钮选项一起传进来，这里静默兼容
                 kw.pop(key)
@@ -461,7 +477,7 @@ class RoundButton(tk.Canvas):
             txt_w = self._font().measure(self._text or " ")
         except Exception:
             txt_w = len(self._text) * 10
-        return max(self._min_w, txt_w + self._padx * 2, 20)
+        return max(self._min_w, txt_w + self._padx * 2, _dpi.px(self, 20))
 
     def _colors(self):
         c = self._palette
@@ -509,7 +525,7 @@ class RoundButton(tk.Canvas):
             w = max(aw, int(self.winfo_reqwidth()))
             h = self._height
             fill, outline, fg = self._colors()
-            r = min(8, h // 2 - 1)
+            r = min(_dpi.px(self, 8), h // 2 - 1)
             x1, y1, x2, y2 = 1, 1, max(w - 2, 2), h - 2
             pts = [
                 x1 + r, y1, x2 - r, y1,
@@ -604,7 +620,8 @@ def _style_ttk(root, c):
     except Exception:
         pass
     df = ("微软雅黑", 9)
-    style.configure("TButton", font=df, padding=(12, 6),
+    _P = lambda v: _dpi.px(root, v)
+    style.configure("TButton", font=df, padding=(_P(12), _P(6)),
                     background=c["btn"], foreground=c["fg"],
                     bordercolor=c["border"], lightcolor=c["btn"], darkcolor=c["btn"],
                     relief="flat", borderwidth=1, focusthickness=0)
@@ -620,7 +637,7 @@ def _style_ttk(root, c):
     style.configure("TCombobox", font=df, fieldbackground=c["field"],
                     background=c["btn"], foreground=c["fg"], arrowcolor=c["muted"],
                     bordercolor=c["field_border"], lightcolor=c["field"],
-                    darkcolor=c["field"], padding=(6, 4), arrowsize=13)
+                    darkcolor=c["field"], padding=(_P(6), _P(4)), arrowsize=_P(13))
     style.map("TCombobox",
               fieldbackground=[("readonly", c["field"]), ("disabled", c["bg"]),
                                ("focus", c["field"])],
@@ -638,8 +655,8 @@ def _style_ttk(root, c):
 
     style.configure("TProgressbar", troughcolor=c["trough"], background=c["accent"],
                     bordercolor=c["border"], lightcolor=c["accent"], darkcolor=c["accent"],
-                    thickness=12)
-    style.configure("Treeview", font=df, rowheight=27,
+                    thickness=_P(12))
+    style.configure("Treeview", font=df, rowheight=_P(30),
                     background=c["field"], foreground=c["fg"],
                     fieldbackground=c["field"], bordercolor=c["border"],
                     lightcolor=c["field"], darkcolor=c["field"])
@@ -649,14 +666,14 @@ def _style_ttk(root, c):
     style.configure("Treeview.Heading", font=("微软雅黑", 9, "bold"),
                     background=c["btn"], foreground=c["fg"],
                     bordercolor=c["border"], lightcolor=c["btn"], darkcolor=c["btn"],
-                    padding=(5, 5))
+                    padding=(_P(8), _P(8)))
     style.map("Treeview.Heading",
               background=[("active", c["hover"])],
               foreground=[("active", c["title"])])
 
     style.configure("TNotebook", background=c["bg"], bordercolor=c["border"],
                     lightcolor=c["bg"], darkcolor=c["bg"], tabmargins=(0, 0, 0, 0))
-    style.configure("TNotebook.Tab", font=df, padding=(12, 6),
+    style.configure("TNotebook.Tab", font=df, padding=(_P(14), _P(8)),
                     background=c["tab_bg"], foreground=c["muted"],
                     lightcolor=c["tab_bg"], darkcolor=c["tab_bg"],
                     bordercolor=c["border"])
@@ -664,7 +681,7 @@ def _style_ttk(root, c):
               background=[("selected", c["tab_active"]), ("active", c["hover"])],
               foreground=[("selected", c["title"]), ("active", c["fg"])])
 
-    style.configure("TPanedwindow", background=c["border"], sashwidth=5, sashrelief="flat")
+    style.configure("TPanedwindow", background=c["border"], sashwidth=_P(8), sashrelief="flat")
     style.configure("TSeparator", background=c["border"])
     style.configure("Seek.Horizontal.TScale", troughcolor=c["trough"],
                     background=c["slider"], bordercolor=c["border"],
@@ -678,7 +695,7 @@ def _style_ttk(root, c):
     style.configure("TFrame", background=c["bg"])
     style.configure("TEntry", font=df, fieldbackground=c["field"], foreground=c["fg"],
                     bordercolor=c["field_border"], lightcolor=c["field"],
-                    darkcolor=c["field"], padding=(5, 4))
+                    darkcolor=c["field"], padding=(_P(7), _P(6)))
     style.map("TEntry", bordercolor=[("focus", c["accent"])],
               foreground=[("disabled", c["dim"])])
     style.configure("TCheckbutton", font=df, background=c["bg"], foreground=c["fg"],
@@ -693,19 +710,19 @@ def _style_ttk(root, c):
     style.configure("TScrollbar", troughcolor=c["trough"], background=c["btn"],
                     bordercolor=c["trough"], arrowcolor=c["muted"],
                     lightcolor=c["btn"], darkcolor=c["btn"], gripcount=0,
-                    arrowsize=10)
+                    arrowsize=_P(12))
     style.map("TScrollbar", background=[("active", c["hover"])])
     for _orient in ("Vertical", "Horizontal"):
         _st = "DD.%s.TScrollbar" % _orient
         style.configure(_st, troughcolor=c["trough"], background=c["btn"],
                         bordercolor=c["trough"], arrowcolor=c["muted"],
                         lightcolor=c["btn"], darkcolor=c["btn"], gripcount=0,
-                        arrowsize=10, relief="flat")
+                        arrowsize=_P(12), relief="flat")
         style.map(_st, background=[("active", c["hover"]), ("pressed", c["pressed"])],
                   arrowcolor=[("active", c["title"])])
     style.configure("Page.Vertical.TScrollbar", troughcolor=c["bg"], background=c["slider"],
                     bordercolor=c["bg"], arrowcolor=c["muted"], lightcolor=c["slider"],
-                    darkcolor=c["slider"], gripcount=0, arrowsize=10, relief="flat")
+                    darkcolor=c["slider"], gripcount=0, arrowsize=_P(12), relief="flat")
     style.map("Page.Vertical.TScrollbar",
               background=[("active", c["accent_hover"]), ("pressed", c["accent_pressed"])],
               arrowcolor=[("active", c["title"])])
@@ -804,6 +821,18 @@ def _style_button(widget, c, container_bg):
         widget.configure(bg=bg, fg=fg, activebackground=abg, activeforeground=afg,
                          disabledforeground=c["dim"], relief="flat", bd=0,
                          highlightthickness=0, cursor="hand2")
+    except Exception:
+        pass
+    # 原生 tk.Button 的 padx/pady 不读 option 数据库，且写死像素不会随系统缩放变大；
+    # 这里把原有内边距按 DPI 放大（至少保证 5px 高、10px 宽的呼吸空间），按钮高度才会跟着字体一起长。
+    try:
+        _sc = _dpi.factor(widget)
+        _py = int(float(widget.cget("pady") or 0))
+        _px = int(float(widget.cget("padx") or 0))
+        widget.configure(
+            pady=max(_dpi.px(widget, 5), int(round(_py * _sc))),
+            padx=max(_dpi.px(widget, 10), int(round(_px * _sc))),
+        )
     except Exception:
         pass
     _apply_round_native_button(widget, c, container_bg)

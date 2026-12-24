@@ -13,6 +13,7 @@ import time
 import tkinter as tk
 from tkinter import messagebox, ttk
 
+from . import dpi as _dpi
 from .i18n import T as _T
 from .constants import DEFAULT_UI_THEME, UI_THEMES, make_scrollbar
 from .skin import make_skin_scrollbar
@@ -450,8 +451,8 @@ class _SyncDlg:
         self.app = app
         self.top = tk.Toplevel(app.root)
         self.top.title(_T("数据同步"))
-        self.top.geometry("900x900")
-        self.top.minsize(860, 780)
+        _dpi.geometry(self.top, "900x900")
+        _dpi.minsize(self.top, 860, 780)
         self.top.transient(app.root)
         app._center_window(self.top)
         self._bg = UI_THEMES.get(

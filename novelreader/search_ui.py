@@ -2,6 +2,7 @@
 """全文搜索：书内关键词搜索 + 结果列表 + 点击跳转（独立 Mixin，不写入 gui.py）。"""
 import tkinter as tk
 from tkinter import messagebox, ttk
+from . import dpi as _dpi
 from .skin import make_skin_scrollbar
 from .i18n import T as _T
 
@@ -16,8 +17,8 @@ class SearchMixin:
             return
         dlg = tk.Toplevel(self.root)
         dlg.title(_T("全文搜索 - {title}").format(title=self.book.title))
-        dlg.geometry("520x460")
-        dlg.minsize(420, 320)
+        _dpi.geometry(dlg, "520x460")
+        _dpi.minsize(dlg, 420, 320)
         dlg.transient(self.root)
         self._center_window(dlg)
         dlg.configure(bg=self._dialog_bg())
