@@ -1,6 +1,7 @@
 ﻿# -*- coding: utf-8 -*-
 """模块级常量与通用工具（从 gui.py 拆分，供各 Mixin 与基类共用，避免循环导入）。"""
 import ctypes
+import os
 import tkinter as tk
 
 # 统一滚动条样式（全软件一致：扁平黑色滑块 + 浅灰轨道）

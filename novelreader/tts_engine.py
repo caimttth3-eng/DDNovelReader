@@ -16,6 +16,7 @@ v3 新增双后端：
 import os
 import json
 import hashlib
+import heapq
 import subprocess
 
 import queue
@@ -802,6 +803,8 @@ class WholeBookCacher:
 
     WORKERS = 6  # 默认整本缓存线程数（实际受共享总线程预算约束）
     SAVE_INTERVAL = 50  # 每完成 N 个任务保存一次进度
+    MAX_ATTEMPTS = 3  # 单句最多尝试次数（含首次）；偶发超时/断流不直接丢弃
+    RETRY_BACKOFFS = (0.5, 1.5)  # 每次重试前的等待秒数（可被中断）
 
     def __init__(self, book, book_id, cache_root, voice, rate, chapter_indices=None,
                  bump_cb=None, size_cb=None, flush_cb=None, preset_tasks=None,
@@ -834,7 +837,11 @@ class WholeBookCacher:
         self._done = 0
         self._next = 0
         self._completed = set()  # 已完成任务索引（持久化）
+        self._retry_heap = []  # 暂停时退回、或本轮重试耗尽的任务索引（供继续时补跑）
+        self._failed = set()  # 本轮重试耗尽的任务索引（等所有 worker 收尾后转回重试堆）
+        self._active_workers = 0
         self._lock = threading.Lock()
+        self._progress_lock = threading.Lock()  # 串行化 progress.json 写入
         self._cancelled = threading.Event()
         self._pause_evt = threading.Event()
         self._pause_evt.set()  # 默认运行
@@ -898,33 +905,34 @@ class WholeBookCacher:
             return None
 
     def _save_progress(self, state=None):
-        """保存当前进度到 progress.json。"""
+        """保存当前进度到 progress.json（并发写入串行化，避免临时文件互相踩）。"""
         try:
             os.makedirs(self._dir, exist_ok=True)
-            with self._lock:
-                done = self._done
-                completed = sorted(self._completed)
-                total = self._total
-                cur_state = state or self._state
-            data = {
-                # 一份文件同时写两种键名：PC 读 book_id，安卓读 bookId，值都是 content_key
-                "book_id": self._cache_key,
-                "bookId": self._cache_key,
-                "voice": self._voice,
-                # 语速存合成百分比字符串（如 "0" / "50" / "-50"），与目录名一致
-                "rate": self._rate_dir,
-                "total": total,
-                "done": done,
-                "completed": completed,
-                "chapters": (sorted(int(i) for i in self._chapter_indices)
-                             if self._chapter_indices is not None else None),
-                "state": cur_state,
-                "updated_at": time.time(),
-            }
-            tmp = self._progress_path() + ".tmp"
-            with open(tmp, "w", encoding="utf-8") as f:
-                json.dump(data, f, ensure_ascii=False)
-            os.replace(tmp, self._progress_path())
+            with self._progress_lock:
+                with self._lock:
+                    done = self._done
+                    completed = sorted(self._completed)
+                    total = self._total
+                    cur_state = state or self._state
+                data = {
+                    # 一份文件同时写两种键名：PC 读 book_id，安卓读 bookId，值都是 content_key
+                    "book_id": self._cache_key,
+                    "bookId": self._cache_key,
+                    "voice": self._voice,
+                    # 语速存合成百分比字符串（如 "0" / "50" / "-50"），与目录名一致
+                    "rate": self._rate_dir,
+                    "total": total,
+                    "done": done,
+                    "completed": completed,
+                    "chapters": (sorted(int(i) for i in self._chapter_indices)
+                                 if self._chapter_indices is not None else None),
+                    "state": cur_state,
+                    "updated_at": time.time(),
+                }
+                tmp = self._progress_path() + ".tmp"
+                with open(tmp, "w", encoding="utf-8") as f:
+                    json.dump(data, f, ensure_ascii=False)
+                os.replace(tmp, self._progress_path())
         except Exception:
             pass
 
@@ -961,9 +969,14 @@ class WholeBookCacher:
                 return
             if self._state == "done":
                 return
-            self._state = "caching"
-            self._cancelled.clear()
-            self._pause_evt.set()
+            is_paused = (self._state == "paused")
+            if not is_paused:
+                self._state = "caching"
+                self._cancelled.clear()
+                self._pause_evt.set()
+        if is_paused:
+            self.resume()
+            return
         os.makedirs(self._dir, exist_ok=True)
         threading.Thread(target=self._init_and_run, args=(resume,), daemon=True).start()
 
@@ -1027,10 +1040,23 @@ class WholeBookCacher:
 
         self._spawn_workers()
 
-    def _spawn_workers(self):
-        # 固定 WORKERS 个工作线程；任务不足时 worker 会自动退出
-        for _ in range(self.WORKERS):
-            threading.Thread(target=self._worker, daemon=True).start()
+    def _spawn_workers(self, n=None):
+        # 固定 WORKERS 个工作线程；暂停时线程保留待命，只有完成/取消才退出
+        count = self.WORKERS if n is None else max(0, int(n))
+        if count <= 0:
+            return
+        with self._lock:
+            self._active_workers += count
+        started = 0
+        for _ in range(count):
+            try:
+                threading.Thread(target=self._worker, daemon=True).start()
+                started += 1
+            except Exception:
+                pass
+        if started < count:
+            with self._lock:
+                self._active_workers = max(0, self._active_workers - (count - started))
 
     def pause(self):
         self._pause_evt.clear()
@@ -1040,11 +1066,16 @@ class WholeBookCacher:
         self._save_progress("paused")
 
     def resume(self):
-        if self._state != "paused":
-            return self.status()
-        self._state = "caching"
-        self._pause_evt.set()
-        self._spawn_workers()
+        with self._lock:
+            if self._state != "paused":
+                return {"state": self._state, "done": self._done,
+                        "total": self._total, "bytes_written": self._bytes_written}
+            self._state = "caching"
+            self._pause_evt.set()
+            # 暂停待命的 worker 仍在时直接唤醒；全部失败退出后点继续则补开满额线程
+            need = max(0, self.WORKERS - self._active_workers)
+        if need > 0:
+            self._spawn_workers(need)
         return self.status()
 
     def cancel(self):
@@ -1058,75 +1089,153 @@ class WholeBookCacher:
     def set_auto_shutdown(self, on):
         self._auto_shutdown = bool(on)
 
-    def _worker(self):
-        # 等待任务列表构建完成（构建失败则直接退出）
-        self._build_ready.wait()
+    def _claim_task(self):
+        """领取下一个任务：优先补跑失败/暂停退回的索引，其次顺序取新任务。"""
         with self._lock:
-            if self._build_error is not None:
-                return
-        while True:
-            if self._cancelled.is_set():
-                return
-            if not self._pause_evt.wait(timeout=0.2):
-                return  # 暂停：退出，等待 resume 重新拉线程
-            with self._lock:
-                if self._next >= len(self._tasks):
-                    break
+            while self._retry_heap:
+                idx = heapq.heappop(self._retry_heap)
+                if idx not in self._completed:
+                    return idx
+            if self._next < len(self._tasks):
                 idx = self._next
                 self._next += 1
-            ci, off, text = self._tasks[idx]
-            # 已在持久化进度中标记完成的任务直接跳过
-            with self._lock:
-                already = idx in self._completed
-            if already:
-                continue
-            if self._file_exists(ci, off):
-                # 文件已存在（可能是之前缓存的），标记完成
-                with self._lock:
-                    self._completed.add(idx)
-                    self._done += 1
-                self._maybe_save()
-                continue
-            words = []
+                return idx
+        return None
+
+    def _requeue_task(self, idx):
+        """任务未完成就中断（暂停/取消）时退回，恢复后不会漏句。"""
+        with self._lock:
+            if idx in self._completed or self._cancelled.is_set():
+                return
+            heapq.heappush(self._retry_heap, idx)
+
+    def _wait_retry_delay(self, delay):
+        end = time.time() + max(0.0, float(delay))
+        while time.time() < end:
+            if self._cancelled.is_set() or not self._pause_evt.is_set():
+                return False
+            time.sleep(min(0.05, max(0.0, end - time.time())))
+        return not self._cancelled.is_set() and self._pause_evt.is_set()
+
+    def _process_task(self, idx, ci, off, text):
+        """合成并落盘单句；偶发失败自动重试，最终失败的索引进入 _failed 等收尾处理。"""
+        attempts = max(1, int(getattr(self, "MAX_ATTEMPTS", 3)))
+        backoffs = getattr(self, "RETRY_BACKOFFS", (0.5, 1.5))
+        for attempt in range(attempts):
+            if self._cancelled.is_set():
+                return "cancelled"
+            if not self._pause_evt.is_set():
+                self._requeue_task(idx)
+                return "paused"
             acquired = True
             if self._budget is not None:
                 acquired = self._budget.acquire(high=False, stop_evt=self._cancelled,
                                                 pause_evt=self._pause_evt)
                 if not acquired:
                     if self._cancelled.is_set():
-                        return
-                    return  # 暂停：退出，等待 resume 重新拉线程
+                        return "cancelled"
+                    self._requeue_task(idx)
+                    return "paused"
+            audio = b""
+            words = []
             try:
                 if self._is_external:
                     audio, _ext = synth_external(text, self._voice, self._rate)
                 else:
                     audio, words = synth_audio(text, self._voice, self._rate)
-                if not audio:
-                    continue  # 合成失败/空：不标记完成，留待续传重试
-                self._write(ci, off, audio, words)
             except Exception:
-                continue  # 网络/合成失败：不标记完成，留待续传重试（避免 progress 谎报完成）
+                audio = b""
             finally:
                 if self._budget is not None and acquired:
                     self._budget.release()
-            with self._lock:
-                self._completed.add(idx)
-                self._done += 1
-            self._maybe_save()
-        # 检查是否全部完成（多 worker 竞态：任一 worker 收尾时已全部完成则无条件置 done）
+            if audio and self._write(ci, off, audio, words):
+                with self._lock:
+                    self._completed.add(idx)
+                    self._done += 1
+                self._maybe_save()
+                return "ok"
+            # 失败：还有重试次数就短暂退避后再试（退避期间可被暂停/取消打断）
+            if attempt + 1 < attempts:
+                delay = 0.5
+                if isinstance(backoffs, (tuple, list)) and attempt < len(backoffs):
+                    delay = float(backoffs[attempt])
+                if not self._wait_retry_delay(delay):
+                    if self._cancelled.is_set():
+                        return "cancelled"
+                    self._requeue_task(idx)
+                    return "paused"
         with self._lock:
-            all_done = self._done >= self._total
-        if all_done and not self._cancelled.is_set():
+            self._failed.add(idx)
+        return "failed"
+
+    def _worker(self):
+        # 等待任务列表构建完成（构建失败则直接退出）
+        self._build_ready.wait()
+        try:
             with self._lock:
+                if self._build_error is not None:
+                    return
+            while True:
+                if self._cancelled.is_set():
+                    return
+                if not self._pause_evt.is_set():
+                    # 暂停时保留线程待命，恢复直接唤醒，避免快速暂停/继续造成线程翻倍或漏任务
+                    self._pause_evt.wait(0.2)
+                    continue
+                idx = self._claim_task()
+                if idx is None:
+                    break
+                with self._lock:
+                    already = idx in self._completed
+                if already:
+                    continue
+                ci, off, text = self._tasks[idx]
+                if self._file_exists(ci, off):
+                    # 文件已存在（可能是之前缓存的），标记完成
+                    with self._lock:
+                        if idx not in self._completed:
+                            self._completed.add(idx)
+                            self._done += 1
+                    self._maybe_save()
+                    continue
+                outcome = self._process_task(idx, ci, off, text)
+                if outcome == "cancelled":
+                    self._requeue_task(idx)
+                    return
+                # paused 已将 idx 退回重试堆；ok/failed 继续领下一句
+        finally:
+            self._worker_exited()
+
+    def _worker_exited(self):
+        """最后一个 worker 退出时才结算状态，避免收尾阶段误闪「已暂停」。"""
+        final_state = None
+        with self._lock:
+            self._active_workers = max(0, self._active_workers - 1)
+            if self._active_workers > 0:
+                return
+            if self._cancelled.is_set() or self._state != "caching":
+                return
+            if self._done >= self._total:
                 self._state = "done"
-            self._save_progress("done")
-        elif self._state in ("caching", "building") and not self._cancelled.is_set():
-            # 有任务因合成失败未完成：转暂停，进度保留，可续传补齐
-            with self._lock:
+                final_state = "done"
+            else:
+                # 本轮重试耗尽的失败句回到队列，点「继续」时能真正补跑
+                for idx in self._failed:
+                    if idx not in self._completed:
+                        heapq.heappush(self._retry_heap, idx)
+                self._failed.clear()
+                # 防御兜底：仍有未完成句却不在重试队列时，回退游标补上，杜绝永久卡住
+                if not self._retry_heap:
+                    for i in range(self._total):
+                        if i not in self._completed:
+                            self._next = i
+                            break
                 self._state = "paused"
-            self._save_progress("paused")
+                final_state = "paused"
+        if final_state:
+            self._save_progress(final_state)
         if (
-            self._state == "done"
+            final_state == "done"
             and self._auto_shutdown
             and not self._shutdown_posted
         ):
@@ -1134,12 +1243,12 @@ class WholeBookCacher:
             self._post_shutdown()
 
     def _maybe_save(self):
-        """每完成 SAVE_INTERVAL 个任务保存一次进度。"""
+        """每完成 SAVE_INTERVAL 个任务保存一次进度（同一个阈值只由一个 worker 落盘）。"""
         with self._lock:
-            done = self._done
-        if done - self._last_save >= self.SAVE_INTERVAL:
-            self._last_save = done
-            self._save_progress()
+            if self._done - self._last_save < self.SAVE_INTERVAL:
+                return
+            self._last_save = self._done
+        self._save_progress()
 
     def _post_shutdown(self):
         """缓存完成后自动关机：60 秒倒计时，运行 `shutdown /a` 可取消。"""
@@ -1156,6 +1265,7 @@ class WholeBookCacher:
             return False
 
     def _write(self, ci, off, audio, words=None):
+        """原子写入 mp3 与词级时间轴；返回是否真的写成功（避免写盘失败被当完成）。"""
         try:
             final = self._path(ci, off)
             tmp = final + ".tmp"
@@ -1178,8 +1288,9 @@ class WholeBookCacher:
                     self._bump_cb(self._cache_key, self._voice, self._rate_dir, len(audio))
                 except Exception:
                     pass
+            return True
         except Exception:
-            pass
+            return False
 
     def _path(self, ci, off):
         return os.path.join(self._dir, f"{int(ci):04d}_{int(off):08d}.mp3")
@@ -1717,6 +1828,8 @@ class SpeechController:
         也可以同时缓存第二本，互不干扰。resume=True 从持久化进度继续。
         返回状态 dict。
         """
+        if self._backend not in ("edge", "external"):
+            return {"state": "unsupported"}
         if not self._tts_cache_dir or not book or not book.chapters:
             return {"state": "unavailable"}
         bid = str(book_id or "book")
@@ -1746,7 +1859,11 @@ class SpeechController:
                 if st["state"] == "done" and same_sel:
                     return st
                 # 其余情况（章节选择变化 / 暂停后显式重来 / 取消后重来）：重建 cacher，
-                # 保证任务列表与本次选择一致（旧 done 任务列表会阻断新选择）
+                # 停掉旧 cacher 的待命 worker，保证任务列表与本次选择一致
+                try:
+                    cacher.cancel()
+                except Exception:
+                    pass
             cacher = WholeBookCacher(
                 book, bid, self._tts_cache_dir, voice, rate, chapter_indices,
                 bump_cb=self._tts_size_bump, size_cb=self.tts_cache_size,
@@ -1849,6 +1966,11 @@ class SpeechController:
             cacher = self._book_cachers.get(bid)
             if cacher is not None and cacher.status()["state"] in ("caching", "building"):
                 return cacher.status()  # 补全任务已在跑，幂等返回
+            if cacher is not None:
+                try:
+                    cacher.cancel()  # 停掉暂停待命的旧 worker，避免线程残留
+                except Exception:
+                    pass
             cacher = WholeBookCacher(
                 book, bid, self._tts_cache_dir, voice, rate,
                 bump_cb=self._tts_size_bump, size_cb=self.tts_cache_size,

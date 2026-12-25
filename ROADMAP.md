@@ -5,6 +5,18 @@
 
 ## 已实装（勾选留档）
 
+### v2.4.2（2026-12-26 归档）：修复整本缓存偶发网络失败后卡住、点继续无效
+
+- [x] **单句失败自动重试**：`WholeBookCacher` 对单句合成失败最多尝试 3 次（退避 0.5s / 1.5s，等待可被暂停、取消立即打断）；失败索引进入 `_retry_heap`，不再领取后直接丢弃
+- [x] **暂停/继续不漏句**：领取后等待共享线程预算或重试退避时遇暂停/取消，索引退回重试堆；暂停改为保留待命 worker，继续时补足 worker 差额；`start()` 遇暂停态转 `resume()`；替换旧 cacher 前先 `cancel()` 旧任务
+- [x] **收尾与写盘状态**：仅当活跃 worker 归零才结算 done/paused，避免收尾阶段误报已暂停；写盘失败自动重试且不虚报完成，`progress.json` 串行原子落盘
+- [x] **状态栏节流**：缓存状态栏写盘由每次 100ms 轮询改为状态切换立即写一次、同状态最多 5 秒一次，并补齐持久化字典初始化
+- [x] **回归**：新增 `tests/test_v242_cache_stall.py` 9 项 ALL PASS（偶发失败自动重试、持续失败暂停与继续补跑、完成后不重复下载、收尾不误报暂停、预算等待中暂停、暂停继续不漏句、写盘失败重试、状态栏写盘节流）；缓存相关既有测试全绿
+- [x] **弹窗皮肤补齐**：`skin.py` 对所有 Tk/Toplevel 通过 DWM 染色标题栏/边框，原生按钮圆角按 DPI 放大；`_show_about` 改用圆角卡片、胶囊语言按钮与主/次/关闭圆角按钮并按内容贴合高度；定时停止、跳转到进度弹窗换圆角输入框与按钮并自适应高度
+- [x] **回归**：新增 `tests/test_v242_about_skin.py` 7 主题 77 项 ALL PASS；`test_v241_skin.py`、`test_v241_dialog_skin.py` 全 PASS
+- [x] **主窗口边框拉伸真正冻结**：`winresize_freeze.py` 同时子类化顶层 `TkTopLevel`（接收 `WM_ENTERSIZEMOVE/WM_EXITSIZEMOVE`）和客户区 `TkChild`（接收 `WM_SIZE`），销毁时两个句柄都移除；`tests/test_v241_winresize.py` 20 项 ALL PASS（拖动冻结、帧耗时 <12ms、最大化/还原遮挡）
+- [x] **老测试套件修复与附带缺陷**：`constants.py` 补 `import os`，修复书架右键「复制原文件」始终失败；`SpeechController.start_book_cache` 对非 Edge/External 后端直接返回 `unsupported`；`tests/test_features.py` 适配全部通过
+
 ### v2.4.1（2026-12-25 归档）：全新「风暴夜幕」皮肤 + 原布局工具栏 + A-F 主题复刻 + 拖动不卡顿
 - [x] **全局皮肤引擎**：新增 `novelreader/skin.py`，配色参考多多风暴（深蓝黑底 `#0a0f1e` / 卡片 `#101833` / 主按钮蓝 `#2a7fff`），`RoundButton` 圆角按钮兼容 ttk 按钮调用；默认保留 `G·风暴夜幕`
 - [x] **A-F 主题复刻**：保留旧版 A-F 六套主题主色（米黄暖读、深色夜间、清爽浅蓝、原生微调、青绿科技、豆沙暖粉），按新皮肤补齐面板/卡片/危险色等语义色，主题选择窗口 7 套主题按 4 列排布并即时切换

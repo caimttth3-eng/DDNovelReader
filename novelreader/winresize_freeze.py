@@ -127,13 +127,25 @@ class WinResizeFreezeMixin:
                 return 0
 
         self._wr_subclass_proc = SUBCLASSPROC(_subclass_proc)
-        hwnd = self.root.winfo_id()
+        # 两个窗口都要挂：WM_ENTERSIZEMOVE / WM_EXITSIZEMOVE 只发给顶层
+        # TkTopLevel，而 Tk 调尺寸时 WM_SIZE 发给客户区 TkChild（root.winfo_id()）。
+        # 只挂 child 收不到进入/退出拖动，只挂 top 收不到 WM_SIZE。
+        child = int(self.root.winfo_id())
+        top = getattr(self, "_wr_top_hwnd", 0) or child
+        hwnds = [top]
+        if child != top:
+            hwnds.append(child)
         comctl32.SetWindowSubclass.argtypes = [wt.HWND, SUBCLASSPROC, ctypes.c_size_t, ctypes.c_size_t]
         comctl32.SetWindowSubclass.restype = wt.BOOL
-        ok = comctl32.SetWindowSubclass(hwnd, self._wr_subclass_proc, _SUBCLASS_ID, 0)
-        if not ok:
+        installed = []
+        for h in hwnds:
+            if comctl32.SetWindowSubclass(h, self._wr_subclass_proc, _SUBCLASS_ID, 0):
+                installed.append(h)
+        if not installed:
             raise OSError("SetWindowSubclass failed")
-        self._wr_subclass_hwnd = hwnd
+        self._wr_subclass_hwnd = top
+        self._wr_subclass_child_hwnd = child
+        self._wr_subclass_hwnds = installed
         self._wr_subclass = True
 
     def _wr_is_zoomed(self):
@@ -283,7 +295,9 @@ class WinResizeFreezeMixin:
             comctl32.RemoveWindowSubclass.argtypes = [wt.HWND, ctypes.c_void_p, ctypes.c_size_t]
             comctl32.RemoveWindowSubclass.restype = wt.BOOL
             proc_addr = ctypes.cast(self._wr_subclass_proc, ctypes.c_void_p).value
-            comctl32.RemoveWindowSubclass(self._wr_subclass_hwnd, proc_addr, _SUBCLASS_ID)
+            hwnds = getattr(self, "_wr_subclass_hwnds", None) or [self._wr_subclass_hwnd]
+            for h in hwnds:
+                comctl32.RemoveWindowSubclass(h, proc_addr, _SUBCLASS_ID)
         except Exception:
             pass
         self._wr_subclass = None

@@ -270,20 +270,27 @@ class TtsMixin:
         if st and self.current_bid:
             try:
                 bid = self.current_bid
-                last_persists = getattr(self, "_book_cache_last_persists", {})
+                last_persists = getattr(self, "_book_cache_last_persists", None)
+                if last_persists is None:
+                    last_persists = {}
+                    self._book_cache_last_persists = last_persists
+                last_states = getattr(self, "_book_cache_last_states", None)
+                if last_states is None:
+                    last_states = {}
+                    self._book_cache_last_states = last_states
                 # 读索引（文本+音频），零扫盘
                 total = self._book_total_cache_size(bid)
                 self._shelf_size_cache[bid] = total
                 state = st["state"]
                 now = time.time()
                 last = last_persists.get(bid, 0)
-                if state in ("paused", "done", "cancelled"):
+                prev_state = last_states.get(bid)
+                # 状态切换（暂停/完成/开始缓存）立即落盘一次；同一状态内最多每 5 秒一次，
+                # 避免暂停或完成后每 100ms 重写整份 library.json（10 次/秒）
+                if state != prev_state or now - last > 5:
                     self.storage.set_book_cache_size(bid, total)
                     self._book_cache_last_persists[bid] = now
-                elif state == "caching" and now - last > 5:
-                    # 缓存进行中每 5 秒持久化一次，避免频繁写 library.json
-                    self.storage.set_book_cache_size(bid, total)
-                    self._book_cache_last_persists[bid] = now
+                    self._book_cache_last_states[bid] = state
             except Exception:
                 pass
         if not st:

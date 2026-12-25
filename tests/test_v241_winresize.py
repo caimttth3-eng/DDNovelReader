@@ -66,7 +66,17 @@ def main():
     root.update()
 
     check("windows subclass installed", bool(getattr(app, "_wr_subclass", None)))
-    hwnd = root.winfo_id()
+    _u32 = ctypes.windll.user32
+    _u32.GetAncestor.argtypes = [wt.HWND, wt.UINT]
+    _u32.GetAncestor.restype = wt.HWND
+    _u32.SendMessageW.argtypes = [wt.HWND, wt.UINT, wt.WPARAM, wt.LPARAM]
+    _u32.SendMessageW.restype = ctypes.c_ssize_t
+    hwnd = int(_u32.GetAncestor(root.winfo_id(), 2) or root.winfo_id())
+    _child = root.winfo_id()
+    _hset = set(getattr(app, "_wr_subclass_hwnds", []) or [])
+    check("subclass installed on top-level and client windows",
+          hwnd in _hset and _child in _hset and hwnd != _child,
+          (_hset, hwnd, _child))
     x, y = root.winfo_x(), root.winfo_y()
     w, h = root.winfo_width(), root.winfo_height()
 

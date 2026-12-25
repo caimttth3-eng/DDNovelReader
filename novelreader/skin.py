@@ -18,6 +18,63 @@ from .constants import DEFAULT_UI_THEME, UI_THEMES
 
 
 # ------------------------- 调色板工具 -------------------------
+def _hex_to_colorref(color):
+    """#RRGGBB -> Windows COLORREF (0x00BBGGRR)。"""
+    try:
+        s = str(color).strip()
+        if len(s) == 7 and s.startswith("#"):
+            r = int(s[1:3], 16)
+            g = int(s[3:5], 16)
+            b = int(s[5:7], 16)
+            return r | (g << 8) | (b << 16)
+    except Exception:
+        pass
+    return 0
+
+
+def style_window_titlebar(win, c):
+    """把 Windows 原生标题栏/边框染成当前主题色，不再露出白条和白边。
+    Win11 用 DWMWA_CAPTION_COLOR(35)/TEXT_COLOR(36)/BORDER_COLOR(34)；
+    旧系统退化为沉浸式深色标题栏(20/19)。不支持时静默忽略。"""
+    try:
+        import ctypes
+        import sys
+        if sys.platform != "win32":
+            return
+        if not win.winfo_exists():
+            return
+        hwnd = int(win.winfo_id())
+        user32 = ctypes.windll.user32
+        try:
+            root_hwnd = int(user32.GetAncestor(ctypes.c_void_p(hwnd), 2) or hwnd)
+        except Exception:
+            root_hwnd = hwnd
+        dark = 1 if _is_dark(_parse_color(win, c["bg"])) else 0
+        caption = c.get("panel", c["bg"])
+        text = c.get("title", c["fg"])
+        border = c.get("border", caption)
+        sig = (dark, caption, text, border)
+        if getattr(win, "_dd_titlebar_sig", None) == sig:
+            return
+        dwm = ctypes.windll.dwmapi
+        def _set(attr, value):
+            try:
+                v = ctypes.c_int(int(value))
+                return int(dwm.DwmSetWindowAttribute(
+                    ctypes.c_void_p(root_hwnd), ctypes.c_uint(attr),
+                    ctypes.byref(v), ctypes.sizeof(v)))
+            except Exception:
+                return -1
+        _set(20, dark)          # DWMWA_USE_IMMERSIVE_DARK_MODE
+        _set(19, dark)          # 旧版 Win10 属性号
+        _set(34, _hex_to_colorref(border))
+        _set(35, _hex_to_colorref(caption))
+        _set(36, _hex_to_colorref(text))
+        win._dd_titlebar_sig = sig
+    except Exception:
+        pass
+
+
 def resolve_palette(name=None):
     """返回实际使用的调色板（名称失效时回落到默认主题）。"""
     if name in UI_THEMES:
@@ -133,7 +190,7 @@ def _rounded_photo(master, w, h, fill, outline, bg, radius=None):
     if w < 4 or h < 4:
         return None
     if radius is None:
-        radius = min(8, max(2, h // 2 - 1))
+        radius = min(max(2, int(round(_dpi.factor(master) * 8))), max(2, h // 2 - 1))
     key = (id(master), w, h, fill, outline, bg, radius)
     ph = _BTN_IMG_CACHE.get(key)
     if ph is not None:
@@ -1223,6 +1280,8 @@ def style_widget_tree(widget, app, c, container_bg=None, excluded=None, version=
         cls = widget.winfo_class()
     except Exception:
         return
+    if cls == "Toplevel" or widget is getattr(app, "root", None):
+        style_window_titlebar(widget, c)
     already = version is not None and getattr(widget, "_dd_skin_ver", None) == version
     if isinstance(widget, RoundButton):
         if not already:

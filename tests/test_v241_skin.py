@@ -58,7 +58,7 @@ def main():
     threading.Thread(target=_watchdog, daemon=True).start()
 
     # 1) 版本与主题常量
-    check("版本号 2.4.1", __version__ == "2.4.1", __version__)
+    check("版本号 2.4.2", __version__ == "2.4.2", __version__)
     check("七套 UI 主题（G 默认 + A-F 复刻）",
           list(constants.UI_THEMES.keys()) == EXPECTED_THEMES,
           list(constants.UI_THEMES.keys()))

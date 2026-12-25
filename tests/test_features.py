@@ -13,9 +13,11 @@ TMP = tempfile.mkdtemp(prefix="novel_feat_test_")
 os.environ["DOUBAO_NOVEL_DATA"] = TMP
 
 import tkinter as tk
+from tkinter import ttk
 
 from novelreader import __version__, book_loader
 from novelreader.gui import NovelReaderApp, _copy_files_to_clipboard
+from novelreader.skin import RoundButton
 from novelreader.storage import Storage, cache_dir, tts_cache_dir
 
 SAMPLE = os.path.join(BASE, "sample", "星火.txt")
@@ -185,12 +187,19 @@ def main():
     check("删除文件模式清空缓存", not os.path.exists(cp))
 
     # --- 全屏：进入/退出（保持隐藏窗口，避免真实全屏窗口卡死测试环境） ---
+    def _shelf_in_paned(app):
+        return str(app._left) in [str(p) for p in app._inner_paned.panes()]
+
+    # v2.4.1 起书架默认隐藏，按 Ctrl+B / 工具栏按钮展开；全屏测试前先展开，
+    # 才能验证「进入全屏隐藏 → 退出全屏恢复原状态」。
+    if not _shelf_in_paned(app):
+        app._toggle_shelf()
+        root.update_idletasks()
+    check("书架默认展开后可见", _shelf_in_paned(app))
     app._toggle_fullscreen()
     root.update_idletasks()
     check("进入全屏状态", app._fullscreen is True)
     check("工具条已隐藏", app._toolbar.winfo_manager() == "")
-    def _shelf_in_paned(app):
-        return str(app._left) in [str(p) for p in app._inner_paned.panes()]
     check("全屏时书架已隐藏", not _shelf_in_paned(app))
     check("悬浮条已作为顶部信息条显示", app._overlay.winfo_manager() == "grid")
 
@@ -334,6 +343,10 @@ def main():
     check("DD 图标文件存在", ico is not None and os.path.exists(ico), str(ico))
 
     # --- v1.9：清理所有行（模式3）高亮跟随（像素级钉顶） ---
+    # 钉顶依赖真实视口高度和 dlineinfo，隐藏窗口（1x1）下无法计算滚动位置。
+    root.geometry("1100x800+50+50")
+    root.deiconify()
+    root.update()
     paras = [f"第{i+1}段的第一句话内容。第二句话内容在这里。" for i in range(120)]
     one_line = "".join(paras)  # 全文一行，无换行
     m3 = book_loader.BookContent("长书", "", "txt", [book_loader.Chapter("第一章", one_line)])
@@ -356,6 +369,7 @@ def main():
         root.update_idletasks()
         root.update()
     m3_follow = True
+    m3_detail = []
     for label, off in (("开头", 0), ("中间", len(one_line) // 2), ("靠后", int(len(one_line) * 0.85))):
         target = one_line[off:off + 8]
         app._highlight_sentence(0, off, target)
@@ -365,9 +379,12 @@ def main():
             root.update()
         top_idx = app.text.index("@0,0")
         hl_idx = app.text.index(app._highlight_index[1])
+        m3_detail.append((label, top_idx, hl_idx))
         if top_idx.split(".")[0] != hl_idx.split(".")[0]:
             m3_follow = False
-    check("模式3高亮跟随（像素钉顶）", m3_follow, "")
+    check("模式3高亮跟随（像素钉顶）", m3_follow, str(m3_detail))
+    root.withdraw()
+    root.update()
 
     # --- v1.9：朗读中手动换章后继续朗读 ---
     class _FakeTTS:
@@ -420,13 +437,17 @@ def main():
 
     # --- v1.91：整本语音缓存 ---
     import novelreader.tts_engine as _te
+    from novelreader.content_key import rate_dir_key
+
+    _rate_dir = rate_dir_key(200)  # 200 = +0%，目录名为 "0"（旧版曾直接写 200）
 
     _synth_calls = []
     _orig_synth = _te.synth_audio
 
     def _fake_synth(text, voice, rate=200):
         _synth_calls.append(text)
-        return b"LIVE-" + text.encode()[:6]
+        # synth_audio 现行接口返回 (audio_bytes, words)；words 为空列表即可
+        return b"LIVE-" + text.encode()[:6], []
 
     _te.synth_audio = _fake_synth
     try:
@@ -456,8 +477,9 @@ def main():
                 break
             time.sleep(0.05)
         check("整本缓存完成", st["state"] == "done" and st["done"] == 4, str(st))
-        # 缓存文件已落盘（路径含 book_id，避免不同书籍缓存互相覆盖）
-        _cd = os.path.join(tts_cache_dir(), cbid, "zh-CN-XiaoxiaoNeural", "200")
+        # 缓存文件已落盘（v2.4 起路径按内容键 content_key，不是书架 id）
+        _cbid_key = app.tts._ensure_cache_key(cbid, cache_book)
+        _cd = os.path.join(tts_cache_dir(), _cbid_key, "zh-CN-XiaoxiaoNeural", _rate_dir)
         _n = len([f for f in os.listdir(_cd) if f.endswith(".mp3")]) if os.path.exists(_cd) else 0
         check("缓存文件落盘 4 个", _n == 4, f"n={_n}")
         # 命中
@@ -510,9 +532,17 @@ def main():
             break
     check("偏移双向映射一致", _ok_map)
 
-    # 引擎朗读：读纯净文本、事件回传原文偏移（实例级 monkeypatch，双参）
+    # 引擎朗读：读纯净文本、事件回传原文偏移（实例级 monkeypatch）
+    # sentence_start 已改为“真正开始播放时”发出，假 _speak_sapi 需模拟这一事件。
     _te_sapi = app.tts._speak_sapi
-    app.tts._speak_sapi = lambda text, gen, **kw: (_synth_calls.append(text), True)[1]
+
+    def _fake_speak_sapi(text, gen, fallback=False, start_event=None):
+        _synth_calls.append(text)
+        if start_event:
+            app.tts._post(start_event, gen)
+        return True
+
+    app.tts._speak_sapi = _fake_speak_sapi
     # 前序快捷键测试曾用 lambda 覆盖 app.tts.start 实例属性，此处恢复真实实现
     app.tts.start = _te.SpeechController.start.__get__(app.tts, type(app.tts))
     _dt_book = book_loader.BookContent("双文本", "", "txt", [
@@ -576,8 +606,9 @@ def main():
             break
         time.sleep(0.05)
     check("章节子集缓存完成", st["state"] == "done" and st["done"] == 5, str(st))
-    _ch2f = os.path.join(tts_cache_dir(), "zh-CN-XiaoxiaoNeural", "200", _sbid, "0001_00000000.mp3")
-    check("子集未缓存第二章", not os.path.exists(_ch2f))
+    _sel_key = app.tts._ensure_cache_key(_sbid, _sel_book)
+    _ch2f = os.path.join(tts_cache_dir(), _sel_key, "zh-CN-XiaoxiaoNeural", _rate_dir, "0001_00000000.mp3")
+    check("子集未缓存第二章", not os.path.exists(_ch2f), _ch2f)
     _disk = app.tts.book_cache_disk_used()
     check("缓存容量统计>0", _disk > 0, str(_disk))
     app.tts.set_book_cache_auto_shutdown(True)  # 只验证设置器不抛错（不真正关机）
@@ -610,14 +641,34 @@ def main():
     app.book = _map_book
     app.chapter_idx = 0
     _line2start = len("第一行第一段。\n")
-    app._line_map = None
+
+    def _render_and_line_of(offset):
+        app._render_chapter()
+        root.update_idletasks()
+        for ent in (app._line_map or []):
+            if ent[2] == offset:
+                return ent[0]
+        return None
+
     app.settings["paragraph_mode"] = 1
-    check("模式1 第1行→偏移0", app._display_line_to_offset(1) == 0)
-    check("模式1 第2行→段起点", app._display_line_to_offset(2) == _line2start)
+    _l0 = _render_and_line_of(0)
+    _l2 = _render_and_line_of(_line2start)
+    check("模式1 第1行→偏移0", _l0 is not None and app._display_line_to_offset(_l0) == 0,
+          (_l0, app._line_map[:3]))
+    check("模式1 第2行→段起点",
+          _l2 is not None and _l2 != _l0 and app._display_line_to_offset(_l2) == _line2start,
+          (_l2, _line2start, app._line_map[:5]))
     app.settings["paragraph_mode"] = 2
-    check("模式2 显示行1→偏移0", app._display_line_to_offset(1) == 0)
-    check("模式2 显示行3→第2段起点", app._display_line_to_offset(3) == _line2start)
+    _l0 = _render_and_line_of(0)
+    _l2 = _render_and_line_of(_line2start)
+    check("模式2 显示行1→偏移0", _l0 is not None and app._display_line_to_offset(_l0) == 0,
+          (_l0, app._line_map[:3]))
+    check("模式2 显示行3→第2段起点",
+          _l2 is not None and app._display_line_to_offset(_l2) == _line2start,
+          (_l2, _line2start, app._line_map[:6]))
     app.settings["paragraph_mode"] = 3
+    app._render_chapter()
+    root.update_idletasks()
     check("模式3 任意行→偏移0", app._display_line_to_offset(5) == 0)
     app.settings["paragraph_mode"] = 1
     # 右键菜单/书架菜单含新项（分隔符项跳过）
@@ -706,14 +757,15 @@ def main():
         time.sleep(0.05)
     _te.synth_audio = _orig_synth
     check("自定义目录缓存完成", st["state"] == "done" and st.get("done", 0) == 3, str(st))
-    _cf = os.path.join(_custom, _cc_bid, "zh-CN-XiaoxiaoNeural", "200")
+    _cc_key = app.tts._ensure_cache_key(_cc_bid, _cc_book)
+    _cf = os.path.join(_custom, _cc_key, "zh-CN-XiaoxiaoNeural", _rate_dir)
     check("音频缓存落在自定义目录", os.path.isdir(_cf), _cf)
     _newdir = os.path.join(TMP, "audio_cache_moved")
     app._do_transfer_cache(app._effective_tts_cache_root(), _newdir, kind="audio")
     check("转移后设置更新", app.storage.get_setting("tts_cache_dir") == _newdir,
           str(app.storage.get_setting("tts_cache_dir")))
-    check("转移后文件在新目录", os.path.isdir(os.path.join(_newdir, _cc_bid, "zh-CN-XiaoxiaoNeural", "200")))
-    check("转移后旧目录清空", not os.path.isdir(os.path.join(_custom, _cc_bid)))
+    check("转移后文件在新目录", os.path.isdir(os.path.join(_newdir, _cc_key, "zh-CN-XiaoxiaoNeural", _rate_dir)))
+    check("转移后旧目录清空", not os.path.isdir(os.path.join(_custom, _cc_key)))
     check("音频缓存大小统计>0", app._audio_cache_size(_cc_bid) > 0, str(app._audio_cache_size(_cc_bid)))
     app._delete_audio_cache(_cc_bid)
     check("删除音频缓存后为0", app._audio_cache_size(_cc_bid) == 0, str(app._audio_cache_size(_cc_bid)))
@@ -740,7 +792,7 @@ def main():
         try:
             for c in w.winfo_children():
                 try:
-                    if isinstance(c, tk.Button) and c.cget("text") == text:
+                    if isinstance(c, (tk.Button, RoundButton)) and c.cget("text") == text:
                         return True
                 except Exception:
                     pass
@@ -767,7 +819,7 @@ def main():
 
     check("缓存窗口无每100章", not _find_btn("每100章"))
     check("缓存窗口有反选", _find_btn("反选"))
-    check("缓存窗口有继续上次下载", _find_btn("继续上次下载"))
+    check("缓存窗口有续传说明", _find_lbl("续传"))
     check("缓存窗口警示说明", _find_lbl("体积较大"))
     # 反选逻辑
     app._cache_select_all()

@@ -25,7 +25,7 @@ from .storage import (
 )
 from .tts_engine import SpeechController
 from .i18n import T as _T
-from .skin import make_skin_scrollbar
+from .skin import make_skin_scrollbar, RoundButton, RoundedCard, RoundedEntry, resolve_palette
 from .constants import (
     make_scrollbar,
     THEMES,
@@ -429,129 +429,136 @@ class DialogMixin:
     def _show_about(self):
         """独立弹窗：关于（版本信息 / 图标彩蛋 / 作者联系方式 / 界面语言）。"""
         from . import version_info
+        from .i18n import get_lang as _get_lang
 
+        _, pal = resolve_palette(self.settings.get("ui_theme", DEFAULT_UI_THEME))
+        bg, card_bg = pal["bg"], pal["card"]
         top = tk.Toplevel(self.root)
         top.title(f"{_T('关于')} {version_info.APP_NAME}")
-        _dpi.geometry(top, "660x560")
-        _dpi.minsize(top, 560, 480)
         top.transient(self.root)
-        self._center_window(top)
-        _bg = UI_THEMES.get(self.settings.get("ui_theme", DEFAULT_UI_THEME), UI_THEMES[DEFAULT_UI_THEME])["bg"]
-        top.configure(bg=_bg)
+        top.configure(bg=bg)
+        top.resizable(False, False)
+        P = lambda v: _dpi.px(top, v)
 
-        head = tk.Frame(top, bg=_bg)
-        head.pack(fill="x", padx=18, pady=(16, 6))
+        outer = tk.Frame(top, bg=bg)
+        outer.pack(fill="both", expand=True, padx=P(20), pady=(P(16), P(14)))
+
+        head = tk.Frame(outer, bg=bg)
+        head.pack(fill="x")
         # 左侧：当前图标（彩蛋：点击进入主题选择）
-        icon_col = tk.Frame(head, bg=_bg)
-        icon_col.pack(side="left", padx=(0, 14))
+        icon_col = tk.Frame(head, bg=bg)
+        icon_col.pack(side="left", padx=(0, P(14)))
         try:
             png = self._current_skin_png()
             if png:
                 self._about_icon_img = tk.PhotoImage(file=png)
                 self._about_icon_img = self._about_icon_img.subsample(4, 4)
-                icon_lbl = tk.Label(icon_col, image=self._about_icon_img, bg=_bg, cursor="hand2")
+                icon_lbl = tk.Label(icon_col, image=self._about_icon_img, bg=bg, cursor="hand2")
                 icon_lbl.pack()
                 icon_lbl.bind("<Button-1>", lambda e: self._open_skin_picker())
-                tk.Label(icon_col, text=_T("点击换主题"), fg="#999999", bg=_bg,
-                         font=("微软雅黑", 8)).pack(pady=(2, 0))
+                tk.Label(icon_col, text=_T("点击换主题"), fg=pal["muted"], bg=bg,
+                         font=("微软雅黑", 8)).pack(pady=(P(2), 0))
         except Exception:
             pass
-        # 右侧：文字信息
-        info = tk.Frame(head, bg=_bg)
+        # 右侧：标题与说明
+        info = tk.Frame(head, bg=bg)
         info.pack(side="left", fill="x", expand=True)
         tk.Label(info, text=f"{_T(version_info.APP_NAME)}  v{__version__}",
-                 font=("微软雅黑", 17, "bold"), bg=_bg).pack(anchor="w")
-        tk.Label(info, text=_T("支持 Windows / macOS / Linux / Android 的有声小说阅读器（多多朗读）  ·  当前版本 v{version}").format(version=__version__),
-                 fg="#777777", bg=_bg, font=("微软雅黑", 10),
-                 wraplength=520, justify="left").pack(anchor="w", pady=(2, 0))
-        email_row = tk.Frame(info, bg=_bg)
-        email_row.pack(anchor="w", pady=(6, 0))
-        tk.Label(email_row, text=_T("作者联系方式："), fg="#555555", bg=_bg,
+                 font=("微软雅黑", 17, "bold"), fg=pal["title"], bg=bg).pack(anchor="w")
+        _desc = _T("支持 Windows / macOS / Linux / Android 的有声小说阅读器（多多朗读）  ·  当前版本 v{version}").format(version=__version__)
+        _desc = _desc.replace("  ·  ", "\n").replace(" · ", "\n")
+        tk.Label(info, text=_desc,
+                 fg=pal["muted"], bg=bg, font=("微软雅黑", 10),
+                 wraplength=P(520), justify="left").pack(anchor="w", pady=(P(2), 0))
+
+        # 联系信息卡片（圆角 + 主题卡片底色）
+        card = RoundedCard(outer, palette=pal, padx=14, pady=10)
+        card.pack(fill="x", pady=(P(12), P(8)))
+        body = card.body
+
+        def _row():
+            r = tk.Frame(body, bg=card_bg)
+            r.pack(fill="x", anchor="w", pady=P(3))
+            return r
+
+        def _link(parent, text, cmd):
+            lbl = tk.Label(parent, text=text, fg=pal["link"], bg=card_bg,
+                           font=("微软雅黑", 10, "underline"), cursor="hand2")
+            lbl.pack(side="left")
+            lbl.bind("<Button-1>", lambda e: cmd())
+            return lbl
+
+        def _tag(parent, text):
+            return tk.Label(parent, text=text, fg=pal["dim"], bg=card_bg,
+                            font=("微软雅黑", 9))
+
+        email_row = _row()
+        tk.Label(email_row, text=_T("作者联系方式："), fg=pal["fg"], bg=card_bg,
                  font=("微软雅黑", 10)).pack(side="left")
-        self._email_label = tk.Label(
-            email_row, text="230468896@qq.com", fg="#2b6cb0", bg=_bg,
-            font=("微软雅黑", 10, "underline"), cursor="hand2")
-        self._email_label.pack(side="left")
-        self._email_label.bind("<Button-1>", lambda e: self._copy_email())
-        tk.Label(email_row, text=_T("（点击复制）"), fg="#999999", bg=_bg,
-                 font=("微软雅黑", 9)).pack(side="left", padx=(6, 0))
+        self._email_label = _link(email_row, "230468896@qq.com", self._copy_email)
+        _tag(email_row, _T("（点击复制）")).pack(side="left", padx=(P(4), 0))
 
-        bili_row = tk.Frame(info, bg=_bg)
-        bili_row.pack(anchor="w", pady=(4, 0))
-        tk.Label(bili_row, text=_T("B站空间："), fg="#555555", bg=_bg,
+        bili_row = _row()
+        tk.Label(bili_row, text=_T("B站空间："), fg=pal["fg"], bg=card_bg,
                  font=("微软雅黑", 10)).pack(side="left")
-        self._bili_label = tk.Label(
-            bili_row, text="https://space.bilibili.com/42444", fg="#2b6cb0", bg=_bg,
-            font=("微软雅黑", 10, "underline"), cursor="hand2")
-        self._bili_label.pack(side="left")
-        self._bili_label.bind("<Button-1>", lambda e: self._open_bili())
-        tk.Label(bili_row, text=_T("（点击打开）"), fg="#999999", bg=_bg,
-                 font=("微软雅黑", 9)).pack(side="left", padx=(6, 0))
-        tk.Label(info, text=_T("反馈问题可以在B站动态留言，B站我天天看。"), fg="#8a5a00", bg=_bg,
-                 font=("微软雅黑", 9), wraplength=520, justify="left").pack(anchor="w", pady=(4, 0))
+        self._bili_label = _link(bili_row, "https://space.bilibili.com/42444", self._open_bili)
+        _tag(bili_row, _T("（点击打开）")).pack(side="left", padx=(P(4), 0))
 
-        dy_row = tk.Frame(info, bg=_bg)
-        dy_row.pack(anchor="w", pady=(2, 0))
-        tk.Label(dy_row, text=_T("抖音号："), fg="#555555", bg=_bg,
+        tk.Label(body, text=_T("反馈问题可以在B站动态留言，B站我天天看。"),
+                 fg=pal["warning"], bg=card_bg, font=("微软雅黑", 9),
+                 wraplength=P(560), justify="left").pack(anchor="w", pady=(P(1), P(3)))
+
+        dy_row = _row()
+        tk.Label(dy_row, text=_T("抖音号："), fg=pal["fg"], bg=card_bg,
                  font=("微软雅黑", 10)).pack(side="left")
-        self._dy_label = tk.Label(
-            dy_row, text="120735162", fg="#2b6cb0", bg=_bg,
-            font=("微软雅黑", 10, "underline"), cursor="hand2")
-        self._dy_label.pack(side="left")
-        self._dy_label.bind("<Button-1>", lambda e: self._copy_douyin())
-        tk.Label(dy_row, text=_T("（点击复制）"), fg="#999999", bg=_bg,
-                 font=("微软雅黑", 9)).pack(side="left", padx=(6, 0))
+        self._dy_label = _link(dy_row, "120735162", self._copy_douyin)
+        _tag(dy_row, _T("（点击复制）")).pack(side="left", padx=(P(4), 0))
 
-        gh_row = tk.Frame(info, bg=_bg)
-        gh_row.pack(anchor="w", pady=(2, 0))
-        tk.Label(gh_row, text=_T("软件发布："), fg="#555555", bg=_bg,
+        gh_row = _row()
+        tk.Label(gh_row, text=_T("软件发布："), fg=pal["fg"], bg=card_bg,
                  font=("微软雅黑", 10)).pack(side="left")
-        self._gh_label = tk.Label(
-            gh_row, text="github.com/caimttth3-eng/DDNovelReader", fg="#2b6cb0", bg=_bg,
-            font=("微软雅黑", 10, "underline"), cursor="hand2")
-        self._gh_label.pack(side="left")
-        self._gh_label.bind("<Button-1>", lambda e: self._open_github())
-        tk.Label(gh_row, text=_T("（点击打开）"), fg="#999999", bg=_bg,
-                 font=("微软雅黑", 9)).pack(side="left", padx=(6, 0))
+        self._gh_label = _link(gh_row, "github.com/caimttth3-eng/DDNovelReader", self._open_github)
+        _tag(gh_row, _T("（点击打开）")).pack(side="left", padx=(P(4), 0))
 
-        lang_row = tk.Frame(info, bg=_bg)
-        lang_row.pack(anchor="w", pady=(8, 0))
-        tk.Label(lang_row, text=_T("界面语言"), fg="#555555", bg=_bg,
-                 font=("微软雅黑", 10)).pack(side="left")
-        lang_cb = ttk.Combobox(lang_row, state="readonly", width=10,
-                               values=["简体中文", "繁體中文", "English", "日本語", "한국어"])
-        lang_cb.pack(side="left")
-        from .i18n import get_lang as _get_lang
-        _lang_map = {"zh": "简体中文", "zh_tw": "繁體中文", "en": "English", "ja": "日本語", "ko": "한국어"}
-        lang_cb.set(_lang_map.get(_get_lang(), "中文"))
-        def _on_lang(e=None):
-            v = lang_cb.get()
-            _rev = {n: c for c, n in _lang_map.items()}
-            self.storage.set_setting("ui_lang", _rev.get(v, "zh"))
-            messagebox.showinfo(_T("提示"), _T("界面语言已切换，重启软件后生效"), parent=top)
-        lang_cb.bind("<<ComboboxSelected>>", _on_lang)
+        lang_row = tk.Frame(outer, bg=bg)
+        lang_row.pack(fill="x", pady=(P(2), P(8)))
+        tk.Label(lang_row, text=_T("界面语言"), fg=pal["fg"], bg=bg,
+                 font=("微软雅黑", 10)).pack(side="left", padx=(0, P(8)))
+        _lang_opts = [("简体中文", "zh"), ("繁體中文", "zh_tw"),
+                      ("English", "en"), ("日本語", "ja"), ("한국어", "ko")]
+        _cur_lang = _get_lang()
+        for _label, _code in _lang_opts:
+            def _pick_lang(_c=_code):
+                self.storage.set_setting("ui_lang", _c)
+                messagebox.showinfo(_T("提示"), _T("界面语言已切换，重启软件后生效"), parent=top)
+            RoundButton(lang_row, text=_label, command=_pick_lang,
+                        kind=("tab_on" if _code == _cur_lang else "normal"),
+                        height=28, padx=10, font=("微软雅黑", 9)
+                        ).pack(side="left", padx=(0, P(4)))
 
-        btn_row = tk.Frame(top, bg=_bg)
-        btn_row.pack(anchor="w", padx=20, pady=(10, 2))
-        tk.Button(btn_row, text=_T("支持开发者"), command=self._show_donate,
-                  bg="#2b6cb0", fg="white", activebackground="#1e4e79",
-                  activeforeground="white", font=("微软雅黑", 10, "bold"),
-                  relief="flat", padx=18, pady=5, cursor="hand2"
-                  ).pack(side="left")
-        tk.Button(btn_row, text=_T("检查最新版本"), command=self._check_update,
-                  bg="#e2e8f0", fg="#1a202c", activebackground="#cbd5e0",
-                  activeforeground="#1a202c", font=("微软雅黑", 10, "bold"),
-                  relief="flat", padx=16, pady=5, cursor="hand2"
-                  ).pack(side="left", padx=(10, 0))
+        btn_row = tk.Frame(outer, bg=bg)
+        btn_row.pack(fill="x", pady=(0, P(10)))
+        RoundButton(btn_row, text=_T("支持开发者"), command=self._show_donate,
+                    kind="primary", height=32, padx=16,
+                    font=("微软雅黑", 10, "bold")).pack(side="left")
+        RoundButton(btn_row, text=_T("检查最新版本"), command=self._check_update,
+                    height=32, padx=16, font=("微软雅黑", 10)).pack(side="left", padx=(P(8), 0))
+        RoundButton(btn_row, text=_T("关闭"), command=top.destroy,
+                    height=32, padx=16, font=("微软雅黑", 10)).pack(side="right")
 
-        tk.Label(top, text=_T("更多功能请从主界面「设置」打开（缓存管理 / 快捷键说明 / 更新记录）。"),
-                 fg="#8a5a00", bg=_bg, font=("微软雅黑", 9),
-                 wraplength=560, justify="left").pack(anchor="w", padx=20, pady=(8, 4))
+        tk.Label(outer, text=_T("更多功能请从主界面「设置」打开（缓存管理 / 快捷键说明 / 更新记录）。"),
+                 fg=pal["warning"], bg=bg, font=("微软雅黑", 9),
+                 wraplength=P(600), justify="left").pack(anchor="w")
 
-        # 按内容自适应大小并居中（长文本已换行，窗口刚好放下内容）
+        # 按内容精确贴合高度（不再被旧的 560x480 最小尺寸撑出大片空白）
         top.update_idletasks()
-        _w = min(max(top.winfo_reqwidth(), _dpi.px(top, 620)), int(top.winfo_screenwidth() * 0.94))
-        _h = min(top.winfo_reqheight() + _dpi.px(top, 24), int(top.winfo_screenheight() * 0.94))
+        try:
+            card._sync_height()
+        except Exception:
+            pass
+        top.update_idletasks()
+        _w = min(max(top.winfo_reqwidth(), P(640)), int(top.winfo_screenwidth() * 0.94))
+        _h = min(top.winfo_reqheight(), int(top.winfo_screenheight() * 0.94))
         top.geometry(f"{_w}x{_h}")
         self._center_window(top)
         self._about_win = top
@@ -602,10 +609,9 @@ class DialogMixin:
             tk.Label(col, text=label, fg="#555555", bg=_bg,
                      font=("微软雅黑", 9)).pack(pady=(4, 0))
 
-        tk.Button(top, text=_T("确定"), command=top.destroy, bg="#2b6cb0", fg="white",
-                  activebackground="#1e4e79", activeforeground="white",
-                  font=("微软雅黑", 10), relief="flat", padx=24, pady=4,
-                  cursor="hand2").pack(pady=(12, 16))
+        RoundButton(top, text=_T("确定"), command=top.destroy,
+                    kind="primary", height=32, padx=22,
+                    font=("微软雅黑", 10)).pack(pady=(12, 16))
 
         top.update_idletasks()
         _w = min(max(top.winfo_reqwidth() + _dpi.px(top, 40), _dpi.px(top, 480)),
@@ -781,22 +787,30 @@ class DialogMixin:
             pass
     def _open_timer_dialog(self):
         """定时停止播放：以分钟为单位自填数字，到点自动停止。"""
+        _, pal = resolve_palette(self.settings.get("ui_theme", DEFAULT_UI_THEME))
+        bg = pal["bg"]
         dlg = tk.Toplevel(self.root)
         dlg.title(_T("定时停止朗读"))
-        _dpi.geometry(dlg, "340x180")
+        dlg.configure(bg=bg)
         dlg.resizable(False, False)
         dlg.transient(self.root)
-        self._center_window(dlg)
-        tk.Label(dlg, text=_T("设置定时时长（分钟）："), font=("微软雅黑", 10)).pack(pady=(16, 6))
+        P = lambda v: _dpi.px(dlg, v)
+        tk.Label(dlg, text=_T("设置定时时长（分钟）："), font=("微软雅黑", 10),
+                 fg=pal["fg"], bg=bg).pack(padx=P(24), pady=(P(16), P(6)))
         var = tk.IntVar(value=30)
-        sp = tk.Spinbox(dlg, from_=1, to=600, textvariable=var, width=8, font=("微软雅黑", 11))
-        sp.pack()
+        ent = RoundedEntry(dlg, textvariable=var, palette=pal,
+                           height=32, font=("微软雅黑", 11))
+        ent.configure(width=P(150))
+        ent.pack()
         if self._timer_running:
-            tk.Label(dlg, text=_T("（当前已有定时，重新设置将覆盖）"), fg="#cc6600",
-                     font=("微软雅黑", 8)).pack(pady=(6, 0))
+            tk.Label(dlg, text=_T("（当前已有定时，重新设置将覆盖）"), fg=pal["warning"], bg=bg,
+                     font=("微软雅黑", 8)).pack(pady=(P(6), 0))
 
         def do_start():
-            mins = max(1, var.get())
+            try:
+                mins = max(1, int(ent.get().strip()))
+            except Exception:
+                mins = 30
             self._timer_minutes = mins
             self._timer_deadline = time.time() + mins * 60
             self._timer_running = True
@@ -810,10 +824,18 @@ class DialogMixin:
             self._flash_status(_T("已取消定时"))
             dlg.destroy()
 
-        ops = tk.Frame(dlg)
-        ops.pack(pady=12)
-        tk.Button(ops, text=_T("开始"), width=8, command=do_start).pack(side="left", padx=8)
-        tk.Button(ops, text=_T("取消定时"), width=12, command=do_cancel).pack(side="left", padx=8)
+        ops = tk.Frame(dlg, bg=bg)
+        ops.pack(pady=P(12))
+        RoundButton(ops, text=_T("开始"), command=do_start,
+                    kind="primary", height=30, padx=14).pack(side="left", padx=P(6))
+        RoundButton(ops, text=_T("取消定时"), command=do_cancel,
+                    height=30, padx=14).pack(side="left", padx=P(6))
+        dlg.update_idletasks()
+        _w = min(max(dlg.winfo_reqwidth(), P(340)), int(dlg.winfo_screenwidth() * 0.94))
+        _h = min(dlg.winfo_reqheight() + P(4), int(dlg.winfo_screenheight() * 0.94))
+        dlg.geometry(f"{_w}x{_h}")
+        self._center_window(dlg)
+        ent.focus_entry()
     def _tick_timer(self):
         """每秒轮询：到点停止朗读，并刷新定时按钮倒计时。"""
         try:
@@ -842,33 +864,44 @@ class DialogMixin:
         if not self.book:
             messagebox.showinfo(_T("提示"), _T("请先从书架打开一本书"))
             return
+        _, pal = resolve_palette(self.settings.get("ui_theme", DEFAULT_UI_THEME))
+        bg = pal["bg"]
         dlg = tk.Toplevel(self.root)
         dlg.title(_T("跳转到进度"))
-        _dpi.geometry(dlg, "300x150")
+        dlg.configure(bg=bg)
         dlg.resizable(False, False)
         dlg.transient(self.root)
-        self._center_window(dlg)
+        P = lambda v: _dpi.px(dlg, v)
         cur = self._compute_percent(self.chapter_idx, self.char_offset)
         tk.Label(dlg, text=_T("当前进度 {cur}%，输入目标百分比（0~100）：").format(cur=f"{cur:.1f}"),
-                 font=("微软雅黑", 10)).pack(pady=(16, 6))
+                 font=("微软雅黑", 10), fg=pal["fg"], bg=bg).pack(padx=P(24), pady=(P(16), P(6)))
         var = tk.DoubleVar(value=round(cur, 1))
-        sp = tk.Spinbox(dlg, from_=0.0, to=100.0, increment=0.1, textvariable=var, width=10,
-                        font=("微软雅黑", 11))
-        sp.pack()
-        ops = tk.Frame(dlg)
-        ops.pack(pady=12)
+        ent = RoundedEntry(dlg, textvariable=var, palette=pal,
+                           height=32, font=("微软雅黑", 11))
+        ent.configure(width=P(150))
+        ent.pack()
+        ops = tk.Frame(dlg, bg=bg)
+        ops.pack(pady=P(12))
 
         def ok():
             try:
-                pct = float(var.get())
+                pct = float(ent.get().strip())
             except Exception:
                 pct = cur
             pct = max(0.0, min(100.0, pct))
             dlg.destroy()
             self._seek_percent(pct)
 
-        tk.Button(ops, text=_T("跳转"), width=8, command=ok).pack(side="left", padx=8)
-        tk.Button(ops, text=_T("取消"), width=8, command=dlg.destroy).pack(side="left", padx=8)
+        RoundButton(ops, text=_T("跳转"), command=ok,
+                    kind="primary", height=30, padx=14).pack(side="left", padx=P(6))
+        RoundButton(ops, text=_T("取消"), command=dlg.destroy,
+                    height=30, padx=14).pack(side="left", padx=P(6))
+        dlg.update_idletasks()
+        _w = min(max(dlg.winfo_reqwidth(), P(360)), int(dlg.winfo_screenwidth() * 0.94))
+        _h = min(dlg.winfo_reqheight() + P(4), int(dlg.winfo_screenheight() * 0.94))
+        dlg.geometry(f"{_w}x{_h}")
+        self._center_window(dlg)
+        ent.focus_entry()
     def _seek_percent(self, pct):
         """按百分比跳转到对应章节/位置。"""
         if not self.book or self.book.total_chars <= 0:
