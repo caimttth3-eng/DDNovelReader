@@ -11,6 +11,7 @@ from tkinter import ttk
 from . import dpi as _dpi
 from .i18n import T as _T
 from .constants import DEFAULT_UI_THEME, UI_THEMES
+from .skin import RoundButton, RoundedCard, _round_rect_points
 from .stats import StatsStore, split_duration, split_chars
 
 SPEAK_TICK_MS = 5000        # 朗读心跳：5 秒一次
@@ -176,6 +177,8 @@ class _StatsDlg:
         self.app = app
         _pal = UI_THEMES.get(
             app.settings.get("ui_theme", DEFAULT_UI_THEME), UI_THEMES[DEFAULT_UI_THEME])
+        self._pal = _pal
+        self._last_snap = None
         self._bg = _pal["bg"]
         self._card_bg = _pal["card"]
         self._border = _pal["border"]
@@ -186,14 +189,15 @@ class _StatsDlg:
 
         self.top = tk.Toplevel(app.root)
         self.top.title(_T("阅读统计"))
-        _dpi.geometry(self.top, "860x792")
-        _dpi.minsize(self.top, 800, 740)
+        _dpi.geometry(self.top, "860x604")
+        _dpi.minsize(self.top, 800, 520)
         self.top.transient(app.root)
-        app._center_window(self.top)
         self.top.configure(bg=self._bg)
 
         self._build()
         self.refresh()
+        self.top.update_idletasks()
+        app._center_window(self.top)
         # 记一份引用，便于重复打开时置顶同一窗口 / 外部刷新
         try:
             app._stats_dlg = self
@@ -204,48 +208,54 @@ class _StatsDlg:
 
     # ---------- 构建 ----------
     def _build(self):
-        pad = {"padx": 20}
+        P = lambda v: _dpi.px(self.top, v)
+        pal = self._pal
+        pad = {"padx": P(20)}
         head = tk.Frame(self.top, bg=self._bg)
-        head.pack(fill="x", **pad, pady=(16, 6))
+        head.pack(fill="x", padx=P(20), pady=(P(14), P(6)))
         tk.Label(head, text=_T("阅读统计"), font=("微软雅黑", 13, "bold"),
                  bg=self._bg, fg=self._main_fg).pack(anchor="w")
         tk.Label(
             head,
             text=_T("朗读时长 / 阅读字数 / 软件开启时长 / 连续天数，数据只存本机，不参与数据同步"),
             font=("微软雅黑", 9), fg=self._sub_fg, bg=self._bg,
-            wraplength=800, justify="left",
-        ).pack(anchor="w", pady=(4, 0))
+            wraplength=P(800), justify="left",
+        ).pack(anchor="w", pady=(P(3), 0))
 
-        # 今日 4 张卡片
+        # 今日 4 张圆角卡片
         cards = tk.Frame(self.top, bg=self._bg)
-        cards.pack(fill="x", **pad, pady=(12, 4))
+        cards.pack(fill="x", padx=P(20), pady=(P(8), P(4)))
         self._card_values = {}
         for i, key in enumerate(("speak", "chars", "app", "streak")):
             cards.columnconfigure(i, weight=1)
-            card = tk.Frame(cards, bg=self._card_bg, highlightbackground=self._border,
-                            highlightthickness=1)
-            card.grid(row=0, column=i, sticky="nsew", padx=(0 if i == 0 else 10, 0))
-            val = tk.Label(card, text="—", font=("微软雅黑", 16, "bold"),
+            card = RoundedCard(cards, palette=pal, padx=12, pady=9)
+            card.grid(row=0, column=i, sticky="nsew",
+                      padx=(0 if i == 0 else P(8), 0))
+            body = card.body
+            val = tk.Label(body, text="—", font=("微软雅黑", 16, "bold"),
                            bg=self._card_bg, fg=self._main_fg)
-            val.pack(anchor="w", padx=14, pady=(12, 2))
-            ttl = tk.Label(card, text="", font=("微软雅黑", 9),
+            val.pack(anchor="w", padx=P(2), pady=(0, P(1)))
+            ttl = tk.Label(body, text="", font=("微软雅黑", 9),
                            bg=self._card_bg, fg=self._sub_fg)
-            ttl.pack(anchor="w", padx=14, pady=(0, 12))
+            ttl.pack(anchor="w", padx=P(2), pady=(0, P(1)))
             self._card_values[key] = (val, ttl)
 
-        # 本周柱状图
-        chart_box = tk.Frame(self.top, bg=self._card_bg, highlightbackground=self._border,
-                             highlightthickness=1)
-        chart_box.pack(fill="x", **pad, pady=(12, 6))
-        tk.Label(chart_box, text=_T("本周朗读时长"), font=("微软雅黑", 10, "bold"),
-                 bg=self._card_bg, fg=self._main_fg).pack(anchor="w", padx=14, pady=(10, 0))
-        self.canvas = tk.Canvas(chart_box, bg=self._card_bg, height=196,
+        # 本周柱状图（圆角卡片）
+        chart_box = RoundedCard(self.top, palette=pal, padx=14, pady=9)
+        chart_box.pack(fill="x", padx=P(20), pady=(P(8), P(4)))
+        cbody = chart_box.body
+        tk.Label(cbody, text=_T("本周朗读时长"), font=("微软雅黑", 10, "bold"),
+                 bg=self._card_bg, fg=self._main_fg).pack(
+            anchor="w", padx=P(2), pady=(0, 0))
+        self.canvas = tk.Canvas(cbody, bg=self._card_bg, height=P(176),
                                 highlightthickness=0, bd=0)
-        self.canvas.pack(fill="x", padx=10, pady=(2, 10))
+        self.canvas.pack(fill="x", padx=P(2), pady=(P(2), 0))
+        self.canvas.bind("<Configure>", self._on_canvas_resize)
 
-        # 累计摘要
-        sum_box = tk.Frame(self.top, bg=self._bg)
-        sum_box.pack(fill="x", **pad, pady=(2, 6))
+        # 累计摘要（圆角卡片）
+        sum_card = RoundedCard(self.top, palette=pal, padx=14, pady=8)
+        sum_card.pack(fill="x", padx=P(20), pady=(P(4), P(2)))
+        sum_box = sum_card.body
         for i in range(3):
             sum_box.columnconfigure(i, weight=1)
         self._sum_labels = {}
@@ -262,19 +272,22 @@ class _StatsDlg:
         )
         for idx, (key, title) in enumerate(items):
             r, c = divmod(idx, 3)
-            cell = tk.Frame(sum_box, bg=self._bg)
-            cell.grid(row=r, column=c, sticky="w", pady=4)
-            tk.Label(cell, text=title, font=("微软雅黑", 9), bg=self._bg,
+            cell = tk.Frame(sum_box, bg=self._card_bg)
+            cell.grid(row=r, column=c, sticky="nsew",
+                      padx=(0 if c == 0 else P(8), 0), pady=P(3))
+            tk.Label(cell, text=title, font=("微软雅黑", 9), bg=self._card_bg,
                      fg=self._sub_fg).pack(anchor="w")
-            v = tk.Label(cell, text="—", font=("微软雅黑", 11, "bold"), bg=self._bg,
-                         fg=self._main_fg)
+            v = tk.Label(cell, text="—", font=("微软雅黑", 11, "bold"),
+                         bg=self._card_bg, fg=self._main_fg)
             v.pack(anchor="w")
             self._sum_labels[key] = v
 
         btns = tk.Frame(self.top, bg=self._bg)
-        btns.pack(fill="x", **pad, pady=(2, 14))
-        ttk.Button(btns, text=_T("刷新"), command=self.refresh).pack(side="left")
-        ttk.Button(btns, text=_T("关闭"), command=self.top.destroy).pack(side="right")
+        btns.pack(fill="x", padx=P(20), pady=(P(6), P(10)))
+        RoundButton(btns, text=_T("刷新"), command=self.refresh,
+                    height=32, padx=16).pack(side="left")
+        RoundButton(btns, text=_T("关闭"), command=self.top.destroy,
+                    height=32, padx=16).pack(side="right")
 
     # ---------- 刷新 ----------
     def refresh(self):
@@ -284,6 +297,7 @@ class _StatsDlg:
             snap = None
         if not snap:
             return
+        self._last_snap = snap
         t = snap["today"]
         self._set_card("speak", fmt_duration(t["speak"]), _T("今日朗读时长"))
         self._set_card("chars", fmt_chars(t["chars"]), _T("今日阅读字数"))
@@ -326,6 +340,11 @@ class _StatsDlg:
         arrow = "↑" if pct > 0 else "↓"
         return "%s %.0f%%" % (arrow, abs(pct))
 
+    def _on_canvas_resize(self, _e=None):
+        snap = getattr(self, "_last_snap", None)
+        if snap:
+            self._draw_week(snap)
+
     def _draw_week(self, snap):
         c = self.canvas
         c.delete("all")
@@ -334,10 +353,11 @@ class _StatsDlg:
             h = c.winfo_height()
         except Exception:
             w, h = 0, 0
-        if w <= 1:
+        if w <= 1 or h <= 1:
             w, h = 800, 200
-        pad_l, pad_r = 34, 18
-        pad_t, pad_b = 28, 34
+        p = max(1.0, _dpi.factor(self.top))
+        pad_l, pad_r = int(34 * p), int(18 * p)
+        pad_t, pad_b = int(28 * p), int(34 * p)
         plot_w = max(60, w - pad_l - pad_r)
         plot_h = max(40, h - pad_t - pad_b)
         week = snap["week"]
@@ -355,24 +375,36 @@ class _StatsDlg:
                           fill=self._sub_fg, font=("微软雅黑", 9))
             for i, item in enumerate(week):
                 cx = pad_l + plot_w * (i + 0.5) / 7.0
-                c.create_text(cx, h - pad_b + 16, text=_T(WEEK_LABELS[item["weekday"]]),
+                c.create_text(cx, h - pad_b + 16 * p,
+                              text=_T(WEEK_LABELS[item["weekday"]]),
                               fill=self._sub_fg, font=("微软雅黑", 8))
             return
-        bar_w = min(40, plot_w / 7.0 * 0.52)
+        bar_w = min(40 * p, plot_w / 7.0 * 0.52)
         for i, item in enumerate(week):
             cx = pad_l + plot_w * (i + 0.5) / 7.0
             mins = item["speak"] / 60.0
             bh = plot_h * (item["speak"] / mx) if mx else 0
             bar_color = self._accent if i == today_idx else self._accent_light
             if bh > 0:
-                c.create_rectangle(cx - bar_w / 2, h - pad_b - bh,
-                                   cx + bar_w / 2, h - pad_b,
-                                   fill=bar_color, outline="")
-                c.create_text(cx, h - pad_b - bh - 11,
+                x1 = cx - bar_w / 2
+                x2 = cx + bar_w / 2
+                y1 = h - pad_b - bh
+                y2 = h - pad_b
+                r = min(6 * p, bar_w / 2, bh / 2)
+                if bh >= 2 and r >= 1:
+                    c.create_polygon(
+                        _round_rect_points(x1, y1, x2, y2, r),
+                        smooth=True, splinesteps=14,
+                        fill=bar_color, outline="")
+                else:
+                    c.create_rectangle(x1, y1, x2, y2,
+                                       fill=bar_color, outline="")
+                c.create_text(cx, h - pad_b - bh - 11 * p,
                               text=("%.0f%s" % (mins, _T("分")) if mins >= 1
                                     else "%d%s" % (int(mins * 60), _T("秒"))),
                               fill=self._main_fg if i == today_idx else self._sub_fg,
                               font=("微软雅黑", 8))
-            c.create_text(cx, h - pad_b + 16, text=_T(WEEK_LABELS[item["weekday"]]),
+            c.create_text(cx, h - pad_b + 16 * p,
+                          text=_T(WEEK_LABELS[item["weekday"]]),
                           fill=self._main_fg if i == today_idx else self._sub_fg,
                           font=("微软雅黑", 8, "bold" if i == today_idx else "normal"))

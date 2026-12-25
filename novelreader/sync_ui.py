@@ -16,7 +16,8 @@ from tkinter import messagebox, ttk
 from . import dpi as _dpi
 from .i18n import T as _T
 from .constants import DEFAULT_UI_THEME, UI_THEMES, make_scrollbar
-from .skin import make_skin_scrollbar
+from .skin import (make_skin_scrollbar, RoundButton, RoundedCard,
+                   RoundedEntry, RoundCheck)
 from .storage import data_dir, lan_dir, migrate_legacy_lan_dir
 from .lan_server import (
     LanServer, DEFAULT_PORT, DEFAULT_USER, DEFAULT_REMOTE_DIR as LAN_REMOTE_DIR,
@@ -451,12 +452,13 @@ class _SyncDlg:
         self.app = app
         self.top = tk.Toplevel(app.root)
         self.top.title(_T("数据同步"))
-        _dpi.geometry(self.top, "900x900")
-        _dpi.minsize(self.top, 860, 780)
+        _dpi.geometry(self.top, "900x620")
+        _dpi.minsize(self.top, 840, 540)
         self.top.transient(app.root)
-        app._center_window(self.top)
-        self._bg = UI_THEMES.get(
-            app.settings.get("ui_theme", DEFAULT_UI_THEME), UI_THEMES[DEFAULT_UI_THEME])["bg"]
+        self._pal = UI_THEMES.get(
+            app.settings.get("ui_theme", DEFAULT_UI_THEME), UI_THEMES[DEFAULT_UI_THEME])
+        self._bg = self._pal["bg"]
+        self._P = lambda v: _dpi.px(self.top, v)
         self.top.configure(bg=self._bg)
 
         self.q = queue.Queue()
@@ -483,70 +485,159 @@ class _SyncDlg:
 
         self._build()
         self._refresh_last()
+        self.top.after(30, self._fit_and_center)
         self._tick()
         self.top.protocol("WM_DELETE_WINDOW", self._on_close)
         self.top.focus_set()
 
     # ---------------- 界面 ----------------
     def _build(self):
-        pad = {"padx": 18}
+        P = self._P
+        pal = self._pal
+        pad = {"padx": P(20)}
         head = tk.Frame(self.top, bg=self._bg)
-        head.pack(fill="x", **pad, pady=(12, 2))
+        head.pack(fill="x", **pad, pady=(P(14), P(6)))
+        tk.Label(head, text=_T("数据同步"), font=("微软雅黑", 13, "bold"),
+                 fg=pal["title"], bg=self._bg).pack(anchor="w")
         tk.Label(
             head,
             text=_T("同步书架信息、阅读进度与书签；不同步正文缓存与音频缓存"),
-            font=("微软雅黑", 9), fg="#7A7F87", bg=self._bg,
-            wraplength=800, justify="left",
-        ).pack(anchor="w")
+            font=("微软雅黑", 9), fg=pal["muted"], bg=self._bg,
+            wraplength=P(820), justify="left",
+        ).pack(anchor="w", pady=(P(3), 0))
 
-        self.nb = ttk.Notebook(self.top)
-        tab_cloud = tk.Frame(self.nb, bg=self._bg)
-        tab_lan = tk.Frame(self.nb, bg=self._bg)
-        self.nb.add(tab_cloud, text=_T("云端 WebDAV"))
-        self.nb.add(tab_lan, text=_T("局域网本地同步"))
+        # 自绘分页签：选中态主色描边 + 浅色底，和主窗口圆角控件同一套皮肤
+        tabbar = tk.Frame(self.top, bg=self._bg)
+        tabbar.pack(fill="x", **pad, pady=(0, P(4)))
+        self.tab_titles = [_T("云端 WebDAV"), _T("局域网本地同步")]
+        self._tab_btns = {}
+        for key, label in zip(("cloud", "lan"), self.tab_titles):
+            b = RoundButton(tabbar, text=label,
+                            command=lambda k=key: self._switch_tab(k),
+                            kind="normal", height=32, padx=16,
+                            font=("微软雅黑", 10))
+            b.pack(side="left", padx=(0, P(8)))
+            self._tab_btns[key] = b
+
+        self._tab_host = tk.Frame(self.top, bg=self._bg)
+        self._tabs = {}
+        tab_cloud = tk.Frame(self._tab_host, bg=self._bg)
+        tab_lan = tk.Frame(self._tab_host, bg=self._bg)
+        self._tabs["cloud"] = tab_cloud
+        self._tabs["lan"] = tab_lan
         self._build_cloud(tab_cloud)
         # 局域网页签内容较高：放进可滚动容器，小屏 / 高 DPI 下也不会被裁掉
         self._build_lan(self._scroll_host(tab_lan))
 
-        # 底部三块先按 bottom 占位，Notebook 最后 expand 填剩余空间。
-        # 顺序反了会让 Notebook 吃掉全部余高，状态栏与日志被挤成 0 高（截图里看不见）。
+        # 底部三块先按 bottom 占位，页签容器最后 expand 填剩余空间。
         btns = tk.Frame(self.top, bg=self._bg)
-        btns.pack(side="bottom", fill="x", **pad, pady=(6, 10))
-        ttk.Button(btns, text=_T("保存"), command=self._save).pack(side="left")
-        ttk.Button(btns, text=_T("关闭"), command=self._on_close).pack(side="right")
+        btns.pack(side="bottom", fill="x", **pad, pady=(P(6), P(12)))
+        RoundButton(btns, text=_T("保存"), command=self._save,
+                    height=32, padx=16).pack(side="left")
+        RoundButton(btns, text=_T("关闭"), command=self._on_close,
+                    height=32, padx=16).pack(side="right")
 
         logbox = tk.Frame(self.top, bg=self._bg)
-        logbox.pack(side="bottom", fill="x", **pad, pady=(0, 2))
-        sb = make_skin_scrollbar(logbox, None)
+        logbox.pack(side="bottom", fill="x", **pad, pady=(0, P(4)))
+        logcard = RoundedCard(logbox, palette=pal, fill=pal["field"],
+                              padx=8, pady=6)
+        logcard.pack(fill="x")
+        sb = make_skin_scrollbar(logcard.body, None)
         sb.pack(side="right", fill="y")
         self.txt = tk.Text(
-            logbox, height=4, wrap="word", font=("微软雅黑", 9),
-            relief="flat", borderwidth=0, highlightthickness=1,
-            highlightbackground="#DDE3EC", bg="#FFFFFF", fg="#3C4043",
+            logcard.body, height=3, wrap="word", font=("微软雅黑", 9),
+            relief="flat", borderwidth=0, highlightthickness=0,
+            bg=pal["field"], fg=pal["fg"], insertbackground=pal["fg"],
+            selectbackground=pal["selected"], selectforeground=pal["title"],
             yscrollcommand=sb.set)
         self.txt.pack(side="left", fill="both", expand=True)
         sb.configure(command=self.txt.yview)
         self.txt.configure(state="disabled")
 
         self.lbl_status = tk.Label(
-            self.top, text=_T("未同步"), font=("微软雅黑", 10), fg="#1A1B1C",
+            self.top, text=_T("未同步"), font=("微软雅黑", 10), fg=pal["fg"],
             bg=self._bg, anchor="w", justify="left")
-        self.lbl_status.pack(side="bottom", fill="x", **pad, pady=(4, 2))
+        self.lbl_status.pack(side="bottom", fill="x", **pad, pady=(P(3), P(2)))
 
-        self.nb.pack(side="top", fill="both", expand=True, **pad, pady=(8, 0))
+        self._tab_host.pack(side="top", fill="both", expand=True, **pad,
+                            pady=(P(2), P(2)))
+        self._switch_tab("cloud")
+
+    def _switch_tab(self, key):
+        if key not in self._tabs:
+            return
+        for k, frame in self._tabs.items():
+            if k == key:
+                frame.pack(fill="both", expand=True)
+            else:
+                frame.pack_forget()
+        for k, btn in self._tab_btns.items():
+            try:
+                btn.configure(kind="tab_on" if k == key else "normal")
+            except Exception:
+                pass
+        self._cur_tab = key
+        try:
+            self.top.after_idle(self._fit_height)
+        except Exception:
+            pass
+
+    def _fit_and_center(self):
+        self._fit_height()
+        try:
+            self.app._center_window(self.top)
+        except Exception:
+            pass
+
+    def _fit_height(self):
+        """按当前页签内容收紧窗口高度，去掉底部大片空白。"""
+        try:
+            if not self.top.winfo_exists():
+                return
+            self.top.update_idletasks()
+            w = _dpi.px(self.top, 900)
+            h = int(self.top.winfo_reqheight())
+            sh = int(self.top.winfo_screenheight())
+            max_h = sh - _dpi.px(self.top, 70)
+            h = max(_dpi.px(self.top, 520), min(h, max_h))
+            x, y = int(self.top.winfo_x()), int(self.top.winfo_y())
+            if not self.top.winfo_ismapped():
+                x, y = 0, 0
+            else:
+                y = min(max(0, y), max(0, sh - h - _dpi.px(self.top, 24)))
+            self.top.geometry("%dx%d+%d+%d" % (w, h, x, y))
+        except Exception:
+            pass
 
     def _scroll_host(self, parent):
         """把页签内容放进可滚动容器（内容高于可视区时不裁切）。"""
         canvas = tk.Canvas(parent, bg=self._bg, highlightthickness=0, borderwidth=0)
         vsb = make_skin_scrollbar(parent, canvas.yview)
-        vsb.pack(side="right", fill="y")
         canvas.pack(side="left", fill="both", expand=True)
         inner = tk.Frame(canvas, bg=self._bg)
         win = canvas.create_window((0, 0), window=inner, anchor="nw")
-        inner.bind("<Configure>",
-                   lambda _e: canvas.configure(scrollregion=canvas.bbox("all")))
-        canvas.bind("<Configure>",
-                    lambda e: canvas.itemconfigure(win, width=e.width))
+
+        def _sync_scroll(_e=None):
+            try:
+                req_h = int(inner.winfo_reqheight())
+                if req_h > 1 and int(canvas.cget("height")) != req_h:
+                    canvas.configure(height=req_h)
+                cw = max(int(canvas.winfo_width()), 1)
+                canvas.configure(scrollregion=(0, 0, cw, req_h))
+                need = req_h > int(canvas.winfo_height()) + 1
+                if need and not vsb.winfo_manager():
+                    vsb.pack(side="right", fill="y", before=canvas)
+                elif not need and vsb.winfo_manager():
+                    vsb.pack_forget()
+            except Exception:
+                pass
+
+        def _on_canvas(e):
+            canvas.itemconfigure(win, width=e.width)
+            _sync_scroll()
+
+        inner.bind("<Configure>", _sync_scroll)
+        canvas.bind("<Configure>", _on_canvas)
         canvas.configure(yscrollcommand=vsb.set)
 
         def _wheel(event):
@@ -565,99 +656,137 @@ class _SyncDlg:
         return inner
 
     def _build_cloud(self, parent):
-        form = tk.Frame(parent, bg=self._bg)
-        form.pack(fill="x", padx=6, pady=(10, 4))
+        pal = self._pal
+        P = self._P
+        card = RoundedCard(parent, palette=pal, padx=16, pady=12)
+        card.pack(fill="x", padx=P(2), pady=(P(2), P(4)))
+        body = card.body
+        pbg = pal["card"]
+
+        form = tk.Frame(body, bg=pbg)
+        form.pack(fill="x")
         form.columnconfigure(1, weight=1)
 
         def _lab(r, text):
-            tk.Label(form, text=text, font=("微软雅黑", 10), bg=self._bg,
-                     width=10, anchor="e").grid(row=r, column=0, sticky="e", pady=6, padx=(0, 10))
+            tk.Label(form, text=text, font=("微软雅黑", 10), fg=pal["fg"],
+                     bg=pbg, width=10, anchor="e").grid(
+                row=r, column=0, sticky="e", pady=P(3), padx=(0, P(12)))
 
-        _lab(0, _T("服务器地址"))
-        ttk.Entry(form, textvariable=self.var_server).grid(row=0, column=1, sticky="ew", pady=6)
-        _lab(1, _T("账号"))
-        ttk.Entry(form, textvariable=self.var_user).grid(row=1, column=1, sticky="ew", pady=6)
-        _lab(2, _T("密码"))
-        ttk.Entry(form, textvariable=self.var_pass, show="•").grid(row=2, column=1, sticky="ew", pady=6)
-        _lab(3, _T("远端目录"))
-        ttk.Entry(form, textvariable=self.var_dir).grid(row=3, column=1, sticky="ew", pady=6)
-        _lab(4, _T("设备名称"))
-        ttk.Entry(form, textvariable=self.var_device).grid(row=4, column=1, sticky="ew", pady=6)
+        rows = (
+            (_T("服务器地址"), self.var_server, {}),
+            (_T("账号"), self.var_user, {}),
+            (_T("密码"), self.var_pass, {"show": "•"}),
+            (_T("远端目录"), self.var_dir, {}),
+            (_T("设备名称"), self.var_device, {}),
+        )
+        for r, (label, var, kw) in enumerate(rows):
+            _lab(r, label)
+            RoundedEntry(form, textvariable=var, palette=pal,
+                         height=32, **kw).grid(row=r, column=1,
+                                               sticky="ew", pady=P(4))
 
-        opts = tk.Frame(parent, bg=self._bg)
-        opts.pack(fill="x", padx=6, pady=(2, 4))
-        ttk.Checkbutton(opts, text=_T("启动时自动同步（每 10 分钟一次）"),
-                        variable=self.var_auto).pack(anchor="w", pady=2)
-        ttk.Checkbutton(opts, text=_T("校验 HTTPS 证书（自建服务器用自签名证书时取消勾选）"),
-                        variable=self.var_tls).pack(anchor="w", pady=2)
+        opts = tk.Frame(body, bg=pbg)
+        opts.pack(fill="x", pady=(P(8), 0))
+        RoundCheck(opts, _T("启动时自动同步（每 10 分钟一次）"), self.var_auto,
+                   palette=pal, bg=pbg).pack(anchor="w", pady=P(2))
+        RoundCheck(opts, _T("校验 HTTPS 证书（自建服务器用自签名证书时取消勾选）"),
+                   self.var_tls, palette=pal, bg=pbg).pack(anchor="w", pady=P(2))
 
         btns = tk.Frame(parent, bg=self._bg)
-        btns.pack(fill="x", padx=6, pady=(8, 4))
-        self.btn_test = ttk.Button(btns, text=_T("测试连接"), command=lambda: self._act("test"))
+        btns.pack(fill="x", padx=P(2), pady=(P(8), P(2)))
+        self.btn_test = RoundButton(btns, text=_T("测试连接"),
+                                    command=lambda: self._act("test"),
+                                    height=32, padx=14)
         self.btn_test.pack(side="left")
-        self.btn_push = ttk.Button(btns, text=_T("保存到云端"), command=lambda: self._act("push"))
-        self.btn_push.pack(side="left", padx=(8, 4))
-        self.btn_pull = ttk.Button(btns, text=_T("从云端读取"), command=lambda: self._act("pull"))
+        self.btn_push = RoundButton(btns, text=_T("保存到云端"),
+                                    command=lambda: self._act("push"),
+                                    kind="primary", height=32, padx=14)
+        self.btn_push.pack(side="left", padx=(P(8), P(4)))
+        self.btn_pull = RoundButton(btns, text=_T("从云端读取"),
+                                    command=lambda: self._act("pull"),
+                                    height=32, padx=14)
         self.btn_pull.pack(side="left")
         tk.Label(parent, text=_T("保存：把本机改动推上去；读取：把云端更新拉下来。两者都按字段合并，不会用旧数据覆盖对方的新进度 / 书签。"),
-                 font=("微软雅黑", 9), fg="#5A5B5C", bg=self._bg, wraplength=520,
-                 justify="left").pack(anchor="w", padx=8, pady=(2, 0))
+                 font=("微软雅黑", 9), fg=pal["muted"], bg=self._bg,
+                 wraplength=P(780), justify="left").pack(
+            anchor="w", padx=P(4), pady=(P(4), 0))
 
     def _build_lan(self, parent):
+        pal = self._pal
+        P = self._P
         top = tk.Frame(parent, bg=self._bg)
-        top.pack(fill="x", padx=6, pady=(10, 2))
-        ttk.Checkbutton(top, text=_T("开启局域网本地同步（启动软件时自动开服，关闭软件即停止）"),
-                        variable=self.var_lan_on,
-                        command=self._toggle_lan).pack(anchor="w", pady=2)
-        ttk.Checkbutton(top, text=_T("手机写入后自动合并（推荐）"),
-                        variable=self.var_lan_merge).pack(anchor="w", pady=2)
+        top.pack(fill="x", padx=P(2), pady=(P(2), P(2)))
+        RoundCheck(top, _T("开启局域网本地同步（启动软件时自动开服，关闭软件即停止）"),
+                   self.var_lan_on, palette=pal, command=self._toggle_lan,
+                   bg=self._bg).pack(anchor="w", pady=P(1))
+        RoundCheck(top, _T("手机写入后自动合并（推荐）"), self.var_lan_merge,
+                   palette=pal, bg=self._bg).pack(anchor="w", pady=P(1))
 
-        form = tk.Frame(parent, bg=self._bg)
-        form.pack(fill="x", padx=6, pady=(6, 2))
+        card = RoundedCard(parent, palette=pal, padx=16, pady=6)
+        card.pack(fill="x", padx=P(2), pady=(P(4), P(4)))
+        body = card.body
+        pbg = pal["card"]
+        form = tk.Frame(body, bg=pbg)
+        form.pack(fill="x")
         form.columnconfigure(1, weight=1)
 
         def _lab(r, text):
-            tk.Label(form, text=text, font=("微软雅黑", 10), bg=self._bg,
-                     width=12, anchor="e").grid(row=r, column=0, sticky="e", pady=5, padx=(0, 10))
+            tk.Label(form, text=text, font=("微软雅黑", 10), fg=pal["fg"],
+                     bg=pbg, width=12, anchor="e").grid(
+                row=r, column=0, sticky="e", pady=P(3), padx=(0, P(12)))
 
         _lab(0, _T("服务端口"))
-        e_port = ttk.Entry(form, textvariable=self.var_lan_port, width=10)
-        e_port.grid(row=0, column=1, sticky="w", pady=5)
+        RoundedEntry(form, textvariable=self.var_lan_port, palette=pal,
+                     height=32).grid(row=0, column=1, sticky="w", pady=P(3))
         _lab(1, _T("账号"))
-        ttk.Entry(form, textvariable=self.var_lan_user).grid(
-            row=1, column=1, sticky="ew", pady=5)
+        RoundedEntry(form, textvariable=self.var_lan_user, palette=pal,
+                     height=32).grid(row=1, column=1, sticky="ew", pady=P(3))
         _lab(2, _T("密码"))
-        ttk.Entry(form, textvariable=self.var_lan_token).grid(
-            row=2, column=1, sticky="ew", pady=5)
+        RoundedEntry(form, textvariable=self.var_lan_token, palette=pal,
+                     height=32).grid(row=2, column=1, sticky="ew", pady=P(3))
         _lab(3, _T("远端目录"))
-        ttk.Entry(form, textvariable=self.var_lan_dir, state="readonly").grid(
-            row=3, column=1, sticky="ew", pady=5)
+        RoundedEntry(form, textvariable=self.var_lan_dir, palette=pal,
+                     state="readonly", height=32).grid(
+            row=3, column=1, sticky="ew", pady=P(3))
 
         btns = tk.Frame(parent, bg=self._bg)
-        btns.pack(fill="x", padx=6, pady=(8, 2))
-        ttk.Button(btns, text=_T("启动服务"), command=self._lan_start_click).pack(side="left")
-        ttk.Button(btns, text=_T("停止服务"), command=self._lan_stop_click).pack(side="left", padx=8)
-        ttk.Button(btns, text=_T("保存到云端"), command=lambda: self._lan_merge_click("push")).pack(side="left")
-        ttk.Button(btns, text=_T("从云端读取"), command=lambda: self._lan_merge_click("pull")).pack(side="left", padx=(8, 0))
+        btns.pack(fill="x", padx=P(2), pady=(P(6), P(2)))
+        RoundButton(btns, text=_T("启动服务"), command=self._lan_start_click,
+                    kind="primary", height=32, padx=14).pack(side="left")
+        RoundButton(btns, text=_T("停止服务"), command=self._lan_stop_click,
+                    height=32, padx=14).pack(side="left", padx=P(8))
+        RoundButton(btns, text=_T("保存到云端"),
+                    command=lambda: self._lan_merge_click("push"),
+                    height=32, padx=14).pack(side="left")
+        RoundButton(btns, text=_T("从云端读取"),
+                    command=lambda: self._lan_merge_click("pull"),
+                    height=32, padx=14).pack(side="left", padx=(P(8), 0))
 
         box = tk.Frame(parent, bg=self._bg)
-        box.pack(fill="x", padx=6, pady=(6, 2))
+        box.pack(fill="x", padx=P(2), pady=(P(6), P(2)))
         tk.Label(box, text=_T("服务状态"), font=("微软雅黑", 10, "bold"),
-                 bg=self._bg).pack(anchor="w")
-        self.lbl_lan = tk.Label(box, text="", font=("微软雅黑", 9), fg="#1A1B1C",
-                                bg=self._bg, anchor="w", justify="left", wraplength=780)
-        self.lbl_lan.pack(anchor="w", pady=(2, 4))
+                 fg=pal["title"], bg=self._bg).pack(anchor="w")
+        self.lbl_lan = tk.Label(box, text="", font=("微软雅黑", 9), fg=pal["fg"],
+                                bg=self._bg, anchor="w", justify="left",
+                                wraplength=P(780))
+        self.lbl_lan.pack(anchor="w", pady=(P(2), P(4)))
 
         tk.Label(box, text=_T("手机端填写以下四项（安卓填写方法见《安卓互通指南》）"),
-                 font=("微软雅黑", 10, "bold"), bg=self._bg).pack(anchor="w")
-        self.txt_pair = tk.Text(box, height=5, wrap="none", font=("Consolas", 9),
-                                relief="flat", borderwidth=0, highlightthickness=1,
-                                highlightbackground="#DDE3EC", bg="#FFFFFF", fg="#1A1B1C")
-        self.txt_pair.pack(fill="x", pady=(2, 2))
+                 font=("微软雅黑", 10, "bold"), fg=pal["title"],
+                 bg=self._bg).pack(anchor="w")
+        paircard = RoundedCard(box, palette=pal, fill=pal["field"],
+                               padx=8, pady=4)
+        paircard.pack(fill="x", pady=(P(3), P(4)))
+        self.txt_pair = tk.Text(
+            paircard.body, height=4, wrap="none", font=("Consolas", 9),
+            relief="flat", borderwidth=0, highlightthickness=0,
+            bg=pal["field"], fg=pal["fg"], insertbackground=pal["fg"],
+            selectbackground=pal["selected"], selectforeground=pal["title"])
+        self.txt_pair.pack(fill="x")
         self.txt_pair.configure(state="disabled")
         tk.Label(box, text=_T("提示：首次开启请允许防火墙（专用网络）；手机与电脑需在同一 Wi-Fi。"),
-                 font=("微软雅黑", 9), fg="#7A7F87", bg=self._bg,
-                 wraplength=820, justify="left").pack(anchor="w")
+                 font=("微软雅黑", 9), fg=pal["muted"], bg=self._bg,
+                 wraplength=P(800), justify="left").pack(anchor="w")
 
     # ---------------- 局域网动作 ----------------
     def _lan_state_text(self, st):

@@ -124,7 +124,7 @@ def main():
     # 5) 数据同步弹窗：两页签 + 局域网控件 + 副标题已修正
     dlg = _SyncDlg(app)
     root.update_idletasks()
-    tabs = [dlg.nb.tab(i, "text") for i in range(dlg.nb.index("end"))]
+    tabs = list(getattr(dlg, "tab_titles", []))
     check("弹窗有两个页签", len(tabs) == 2, tabs)
     check("页签含云端与局域网",
           any("WebDAV" in t for t in tabs) and any("局域网" in t or "LAN" in t for t in tabs), tabs)

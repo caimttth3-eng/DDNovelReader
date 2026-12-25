@@ -494,6 +494,10 @@ class RoundButton(tk.Canvas):
             if self._hover or self._pressed:
                 return c["danger_hover_bg"], c["danger_border"], c["danger_hover_fg"]
             return c["danger_bg"], c["danger_border"], c["danger_fg"]
+        if self._kind == "tab_on":
+            if self._hover or self._pressed:
+                return c["hover"], c["accent"], c["title"]
+            return c["selected"], c["accent"], c["title"]
         if self._kind == "ghost":
             if self._hover or self._pressed:
                 return c["hover"], c["border"], c["title"]
@@ -579,6 +583,322 @@ class RoundButton(tk.Canvas):
         self._palette = c
         try:
             super().configure(bg=_parent_bg(self.master))
+        except Exception:
+            pass
+        self._draw()
+
+
+def _round_rect_points(x1, y1, x2, y2, r):
+    r = max(1, min(int(r), int((x2 - x1) / 2), int((y2 - y1) / 2)))
+    return [
+        x1 + r, y1, x2 - r, y1,
+        x2, y1, x2, y1 + r,
+        x2, y2 - r, x2, y2,
+        x2 - r, y2, x1 + r, y2,
+        x1, y2, x1, y2 - r,
+        x1, y1 + r, x1, y1,
+    ]
+
+
+class RoundedEntry(tk.Canvas):
+    """圆角输入框：Canvas 画圆角底板，内嵌无边框 tk.Entry。"""
+
+    def __init__(self, parent, textvariable=None, show=None, state="normal",
+                 palette=None, height=34, radius=8, font=("微软雅黑", 10), **kw):
+        self._palette = palette or _ACTIVE_PALETTE
+        self._h = _dpi.px(parent, height)
+        self._radius = radius
+        self._pad = _dpi.px(parent, 10)
+        self._focused = False
+        self._outer_bg = _parent_bg(parent)
+        super().__init__(parent, height=self._h, width=_dpi.px(parent, 180),
+                         bg=self._outer_bg, highlightthickness=0, bd=0, **kw)
+        eopts = dict(font=font, relief="flat", bd=0, highlightthickness=0)
+        if textvariable is not None:
+            eopts["textvariable"] = textvariable
+        if show:
+            eopts["show"] = show
+        self.entry = tk.Entry(self, **eopts)
+        self._win = self.create_window(self._pad, self._h // 2,
+                                       window=self.entry, anchor="w",
+                                       width=max(20, _dpi.px(parent, 160)),
+                                       height=max(14, self._h - _dpi.px(parent, 10)))
+        c = self._palette
+        try:
+            self.entry.configure(bg=c["field"], fg=c["fg"], insertbackground=c["fg"],
+                                 selectbackground=c["selected"],
+                                 selectforeground=c["title"],
+                                 disabledbackground=c["bg"],
+                                 disabledforeground=c["dim"],
+                                 readonlybackground=c["field"])
+        except Exception:
+            pass
+        if state != "normal":
+            self.entry.configure(state=state)
+        self._state = state
+        self.entry.bind("<FocusIn>", self._on_focus_in)
+        self.entry.bind("<FocusOut>", self._on_focus_out)
+        self.bind("<Button-1>", lambda _e: self.focus_entry())
+        self.bind("<Configure>", self._on_canvas)
+        self._draw()
+
+    def focus_entry(self):
+        if self._state == "normal":
+            self.entry.focus_set()
+
+    def get(self):
+        return self.entry.get()
+
+    def set(self, value):
+        st = self.entry.cget("state")
+        if st != "normal":
+            self.entry.configure(state="normal")
+            self.entry.delete(0, "end")
+            self.entry.insert(0, value)
+            self.entry.configure(state=st)
+        else:
+            self.entry.delete(0, "end")
+            self.entry.insert(0, value)
+
+    def _on_focus_in(self, _e=None):
+        self._focused = True
+        self._draw()
+
+    def _on_focus_out(self, _e=None):
+        self._focused = False
+        self._draw()
+
+    def _on_canvas(self, event=None):
+        try:
+            w = int(event.width) if event is not None else int(self.winfo_width())
+            h = int(event.height) if event is not None else self._h
+        except Exception:
+            return
+        if w <= 1:
+            return
+        self.itemconfigure(self._win, width=max(10, w - self._pad * 2),
+                           height=max(12, (event.height if event else self._h) - _dpi.px(self, 10)))
+        self._draw(w, h)
+
+    def _draw(self, w=None, h=None):
+        try:
+            c = self._palette
+            if w is None:
+                w = max(int(self.winfo_width()), 20)
+            if h is None:
+                h = self._h
+            self.delete("fieldbg")
+            outline = c["accent"] if self._focused else c["field_border"]
+            pts = _round_rect_points(1, 1, max(w - 2, 2), max(h - 2, 2),
+                                     _dpi.px(self, self._radius))
+            self.create_polygon(pts, smooth=True, splinesteps=18,
+                                fill=c["field"], outline=outline, width=1,
+                                tags="fieldbg")
+            self.tag_lower("fieldbg")
+        except Exception:
+            pass
+
+    def apply_palette(self, c):
+        self._palette = c
+        try:
+            self.configure(bg=_parent_bg(self.master))
+            self.entry.configure(bg=c["field"], fg=c["fg"], insertbackground=c["fg"],
+                                 selectbackground=c["selected"],
+                                 selectforeground=c["title"],
+                                 disabledbackground=c["bg"],
+                                 disabledforeground=c["dim"])
+        except Exception:
+            pass
+        self._draw()
+
+
+class RoundCheck(tk.Canvas):
+    """圆角自绘勾选框：画布自绘 18px 圆角盒 + 文字，支持 BooleanVar。"""
+
+    def __init__(self, parent, text, variable, palette=None, command=None,
+                 font=("微软雅黑", 10), bg=None):
+        self._palette = palette or _ACTIVE_PALETTE
+        self._var = variable
+        self._text = str(text)
+        self._command = command
+        self._font_spec = font
+        self._hover = False
+        try:
+            self._font = tkfont.Font(root=parent, font=font)
+        except Exception:
+            self._font = tkfont.Font(root=parent, font=("微软雅黑", 10))
+        self._box = _dpi.px(parent, 18)
+        self._gap = _dpi.px(parent, 8)
+        self._edge = _dpi.px(parent, 4)
+        line_h = self._font.metrics("linespace")
+        self._h = max(self._box, line_h) + self._edge * 2
+        w = self._box + self._gap + self._font.measure(self._text) + _dpi.px(parent, 6)
+        self._outer_bg = bg or _parent_bg(parent)
+        super().__init__(parent, width=max(40, w), height=self._h,
+                         bg=self._outer_bg, highlightthickness=0, bd=0,
+                         cursor="hand2")
+        self._trace_id = None
+        try:
+            self._trace_id = variable.trace_add("write", lambda *_a: self._draw())
+        except Exception:
+            pass
+        self.bind("<Button-1>", self._toggle)
+        self.bind("<Enter>", self._on_enter)
+        self.bind("<Leave>", self._on_leave)
+        self._draw()
+
+    def _toggle(self, _e=None):
+        try:
+            self._var.set(not bool(self._var.get()))
+        except Exception:
+            return
+        self._draw()
+        if callable(self._command):
+            try:
+                self._command()
+            except Exception:
+                pass
+
+    def _on_enter(self, _e=None):
+        self._hover = True
+        self._draw()
+
+    def _on_leave(self, _e=None):
+        self._hover = False
+        self._draw()
+
+    def _draw(self):
+        try:
+            c = self._palette
+            self.delete("all")
+            h = self._h
+            box = self._box
+            x = _dpi.px(self, 2)
+            y = (h - box) / 2.0
+            checked = False
+            try:
+                checked = bool(self._var.get())
+            except Exception:
+                checked = False
+            fill = c["accent"] if checked else c["field"]
+            outline = c["accent"] if (checked or self._hover) else c["field_border"]
+            pts = _round_rect_points(x, y, x + box, y + box,
+                                     _dpi.px(self, 4))
+            self.create_polygon(pts, smooth=True, splinesteps=14,
+                                fill=fill, outline=outline, width=1)
+            if checked:
+                lw = max(2, _dpi.px(self, 2))
+                self.create_line(
+                    x + box * 0.25, y + box * 0.52,
+                    x + box * 0.43, y + box * 0.70,
+                    x + box * 0.76, y + box * 0.30,
+                    fill="#ffffff", width=lw, capstyle="round", joinstyle="round")
+            self.create_text(
+                x + box + self._gap, h / 2.0, text=self._text,
+                fill=c["title"] if self._hover else c["fg"],
+                font=self._font_spec, anchor="w")
+        except Exception:
+            pass
+
+    def apply_palette(self, c):
+        self._palette = c
+        try:
+            self.configure(bg=_parent_bg(self.master))
+        except Exception:
+            pass
+        self._draw()
+
+    def destroy(self):
+        try:
+            if self._trace_id:
+                self._var.trace_remove("write", self._trace_id)
+        except Exception:
+            pass
+        super().destroy()
+
+
+class RoundedCard(tk.Frame):
+    """圆角卡片容器：Canvas 画圆角底板，内容放进 body（普通 Frame）。"""
+
+    def __init__(self, parent, palette=None, fill=None, radius=10,
+                 padx=0, pady=0, outer_bg=None):
+        self._palette = palette or _ACTIVE_PALETTE
+        self._radius = radius
+        self._px = _dpi.px(parent, padx)
+        self._py = _dpi.px(parent, pady)
+        if fill is None:
+            self._fill_role = "card"
+            self.fill = self._palette["card"]
+        elif fill == self._palette["field"]:
+            self._fill_role = "field"
+            self.fill = fill
+        else:
+            self._fill_role = None
+            self.fill = fill
+        self._outer_bg = outer_bg or _parent_bg(parent)
+        super().__init__(parent, bg=self._outer_bg, highlightthickness=0, bd=0)
+        self.canvas = tk.Canvas(self, bg=self._outer_bg, highlightthickness=0,
+                                bd=0, height=1)
+        self.canvas.pack(fill="both", expand=True)
+        self.body = tk.Frame(self.canvas, bg=self.fill, bd=0, highlightthickness=0)
+        self._win = self.canvas.create_window(self._px, self._py,
+                                              window=self.body, anchor="nw")
+        self.body.bind("<Configure>", self._sync_height)
+        self.canvas.bind("<Configure>", self._on_canvas)
+        self.after_idle(self._sync_height)
+
+    def _sync_height(self, _e=None):
+        try:
+            if not self.winfo_exists():
+                return
+            want = int(self.body.winfo_reqheight()) + self._py * 2
+            if int(self.canvas.cget("height")) != want:
+                self.canvas.configure(height=max(want, 2))
+        except Exception:
+            pass
+
+    def _on_canvas(self, event=None):
+        try:
+            w = int(event.width) if event is not None else int(self.canvas.winfo_width())
+            h = int(event.height) if event is not None else int(self.canvas.winfo_height())
+        except Exception:
+            return
+        if w <= 1:
+            return
+        self.canvas.itemconfigure(self._win, width=max(10, w - self._px * 2))
+        self._draw(w, h)
+
+    def _draw(self, w=None, h=None):
+        try:
+            if w is None:
+                w = int(self.canvas.winfo_width())
+            if h is None:
+                h = int(self.canvas.winfo_height())
+            if w <= 1 or h <= 1:
+                return
+            c = self._palette
+            self.canvas.delete("cardbg")
+            pts = _round_rect_points(1, 1, max(w - 2, 2), max(h - 2, 2),
+                                     _dpi.px(self, self._radius))
+            outline = c.get("field_border" if self._fill_role == "field" else "border",
+                            c["border"])
+            self.canvas.create_polygon(pts, smooth=True, splinesteps=18,
+                                       fill=self.fill, outline=outline, width=1,
+                                       tags="cardbg")
+            self.canvas.tag_lower("cardbg")
+        except Exception:
+            pass
+
+    def apply_palette(self, c):
+        self._palette = c
+        if self._fill_role == "card":
+            self.fill = c["card"]
+        elif self._fill_role == "field":
+            self.fill = c["field"]
+        try:
+            self.configure(bg=_parent_bg(self.master))
+            self.canvas.configure(bg=_parent_bg(self.master))
+            self.body.configure(bg=self.fill)
         except Exception:
             pass
         self._draw()
@@ -907,6 +1227,17 @@ def style_widget_tree(widget, app, c, container_bg=None, excluded=None, version=
     if isinstance(widget, RoundButton):
         if not already:
             widget.apply_palette(c)
+            try:
+                widget._dd_skin_ver = version
+            except Exception:
+                pass
+        return
+    if isinstance(widget, (RoundedCard, RoundedEntry, RoundCheck)):
+        if not already:
+            try:
+                widget.apply_palette(c)
+            except Exception:
+                pass
             try:
                 widget._dd_skin_ver = version
             except Exception:
