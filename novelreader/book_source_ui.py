@@ -17,6 +17,18 @@ from .skin import RoundedCard, RoundedEntry, RoundButton, resolve_palette
 from .storage import data_dir, art_dir, resolve_cache_dir
 
 
+def _clean_book_title(raw, fallback="未命名"):
+    """搜索结果/详情可能把整段信息塞进 name：只取首行并去掉文件名非法字符。"""
+    text = str(raw or "")
+    for line in text.splitlines():
+        if line.strip():
+            text = line.strip()
+            break
+    text = re.sub(r'[\x00-\x1f\\/:*?"<>|]+', "_", text)
+    text = re.sub(r"\s+", " ", text).strip(" .")
+    return text or fallback
+
+
 def _build_ai_book_source_prompt(url):
     """生成给 AI 的书源制作提示词：用户填网站，复制给 AI 产出可导入的 Legado JSON。"""
     u = (url or "").strip()
@@ -691,12 +703,12 @@ class BookSourceMixin:
         self._bs_poll(win, q, on_download_item)
 
     def _bs_save_downloaded(self, res, info, text):
-        title = (info.name or res.name or "未命名").strip()
-        author = (info.author or "").strip()
-        safe = re.sub(r'[\\/:*?"<>|]+', "_", title).strip(" .") or "book"
+        title = _clean_book_title(info.name or res.name)
+        author = _clean_book_title(info.author or "", fallback="").strip()
+        safe = title[:60].strip(" .") or "book"
         book_dir = os.path.join(data_dir(), "books")
         os.makedirs(book_dir, exist_ok=True)
-        path = os.path.join(book_dir, "%s_%s.txt" % (safe[:60], time.strftime("%Y%m%d_%H%M%S")))
+        path = os.path.join(book_dir, "%s_%s.txt" % (safe, time.strftime("%Y%m%d_%H%M%S")))
         with open(path, "w", encoding="utf-8-sig") as f:
             f.write(text or "")
         content = book_loader.parse_book(path, art_dir=art_dir(self.settings.get("cache_dir", "")))

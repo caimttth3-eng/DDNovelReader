@@ -198,6 +198,12 @@ def main():
             os.environ["DOUBAO_NOVEL_DATA"] = old_env
         shutil.rmtree(tmpdef, ignore_errors=True)
 
+    check("文件名非法字符与多行标题清理",
+          __import__("novelreader.book_source_ui", fromlist=["_clean_book_title"])._clean_book_title(
+              "归来做凡人\n分类：都市\n作者：笔尖逐梦\n最新章节：第023章") == "归来做凡人"
+          and __import__("novelreader.book_source_ui", fromlist=["_clean_book_title"])._clean_book_title(
+              'A/B:C*D?"E<F>G|H') == "A_B_C_D_E_F_G_H")
+
     ml = json.loads(json.dumps(SOURCE_JSON[0]))
     ml["searchUrl"] = 'http://t.local/search.php,{\n "method":"POST",\n "body":"searchkey={{key}}&page={{page}}"\n}'
     s_ml = BookSource.from_json(ml, 99)
