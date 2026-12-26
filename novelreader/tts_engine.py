@@ -45,6 +45,7 @@ from .speech_word import (
     words_from_json,
     words_to_json,
 )
+from .pronunciation import PronunciationRules, rules_version
 
 # 惰性导入：pyttsx3 / edge_tts / pycaw 都是"用到才需要"的重依赖
 # （edge_tts 含 aiohttp 实测 438ms、pycaw 131ms，pyttsx3 走 COM 也不轻）。
@@ -276,6 +277,14 @@ def _hard_split(s):
 def _sanitize_name(s):
     """把语音 ID 等转成安全的文件名片段。"""
     return re.sub(r"[^A-Za-z0-9_\-]", "_", str(s)) or "default"
+
+
+def _voice_cache_dir(voice, is_external=False, pron_version=""):
+    """缓存目录里的语音目录名；有生效纠音规则时追加 ~p<版本> 隔离旧音频。"""
+    base = (hashlib.md5(str(voice).encode("utf-8")).hexdigest()[:16]
+            if is_external else _sanitize_name(voice))
+    ver = str(pron_version or "").strip()
+    return f"{base}~p{ver}" if ver else base
 
 
 def synth_audio(text, voice, rate=200):
@@ -652,6 +661,18 @@ class _EdgePrefetch:
     def __init__(self, synth_fn, chapters, ci, content, start_off, limit=MAX_AHEAD,
                  cache_fn=None, workers=PREFETCH_WORKERS, budget=None):
         self._synth = synth_fn
+        # 预取合成回调支持两种签名：旧版 synth(text)，新版 synth(text, ci, orig_off)。
+        # 统一在构造时探测，避免 3 参调用打坏旧测试/旧注入点。
+        try:
+            import inspect
+            params = list(inspect.signature(synth_fn).parameters.values())
+            self._synth_takes_ctx = (
+                any(p.kind == inspect.Parameter.VAR_POSITIONAL for p in params)
+                or len([p for p in params if p.kind in (
+                    inspect.Parameter.POSITIONAL_ONLY,
+                    inspect.Parameter.POSITIONAL_OR_KEYWORD)]) >= 3)
+        except Exception:
+            self._synth_takes_ctx = False
         # 可选：整本缓存查片回调 (ci, orig_off) -> (audio, words) 或 None。
         # 有磁盘缓存时直接读文件，不再重复联网合成，同时避免与后台整本缓存抢微软接口。
         self._cache_fn = cache_fn
@@ -696,12 +717,27 @@ class _EdgePrefetch:
             self._written_ci = ci
             yield ci, start, nxt, text
 
+    def _orig_off(self, ci, clean_off):
+        """预取队列里的偏移是纯净文本偏移，转成缓存/按句纠音使用的原文偏移。"""
+        try:
+            ch = self._chapters[ci]
+            _clean, cmap = ch.tts_content()
+            return clean_to_orig(cmap, clean_off, len(ch.content))
+        except Exception:
+            return clean_off
+
+    def _call_synth(self, text, ci, orig_off):
+        if self._synth_takes_ctx:
+            return self._synth(text, ci, orig_off)
+        return self._synth(text)
+
     def _synth_one(self, ci, start, nxt, text):
         audio = None
         words = []
+        orig_off = self._orig_off(ci, start)
         if self._cache_fn is not None:
             try:
-                got = self._cache_fn(ci, start)
+                got = self._cache_fn(ci, orig_off)
                 if got:
                     audio, words = got
             except Exception:
@@ -711,14 +747,14 @@ class _EdgePrefetch:
                 if not self._budget.acquire(high=True, stop_evt=self._stopped):
                     return None
                 try:
-                    audio, words = self._synth(text)
+                    audio, words = self._call_synth(text, ci, orig_off)
                 except Exception:
                     audio, words = None, []
                 finally:
                     self._budget.release()
             else:
                 try:
-                    audio, words = self._synth(text)
+                    audio, words = self._call_synth(text, ci, orig_off)
                 except Exception:
                     audio, words = None, []
         if audio is None:
@@ -808,7 +844,8 @@ class WholeBookCacher:
 
     def __init__(self, book, book_id, cache_root, voice, rate, chapter_indices=None,
                  bump_cb=None, size_cb=None, flush_cb=None, preset_tasks=None,
-                 workers=None, is_external=False, cache_key=None, budget=None):
+                 workers=None, is_external=False, cache_key=None, budget=None,
+                 pron_rules=None, pron_version=""):
         if workers:
             self.WORKERS = workers
         # 共享总线程预算（与直接朗读预取共用）；None 时保持旧行为：线程数不受限
@@ -818,10 +855,13 @@ class WholeBookCacher:
         # 缓存一级目录键 = content_key（跨端/跨机器稳定）；缺省回退书架 id，保持旧调用可用
         self._cache_key = str(cache_key or self._book_id)
         self._is_external = is_external
-        # 每本书一个顶层目录：<cache_root>/<content_key>/<语音>/<语速百分比>/
+        self._pron = pron_rules if isinstance(pron_rules, PronunciationRules) else PronunciationRules()
+        self._pron_version = str(pron_version or "")
+        # 每本书一个顶层目录：<cache_root>/<content_key>/<语音>[~p<纠音版本>]/<语速百分比>/
         # 语速目录名 = 实际合成百分比（rate_dir_key），与安卓端对齐；
         # external voice_id 很长（ext:gptsovits:...），用 hash 缩短
-        _vdir = hashlib.md5(voice.encode("utf-8")).hexdigest()[:16] if is_external else _sanitize_name(voice)
+        _vdir = _voice_cache_dir(voice, is_external, self._pron_version)
+        self._cache_voice_dir = _vdir
         self._rate_dir = rate_dir_key(rate)
         self._dir = os.path.join(
             cache_root, self._cache_key, _vdir, self._rate_dir
@@ -1139,10 +1179,11 @@ class WholeBookCacher:
             audio = b""
             words = []
             try:
+                speech = self._pron.apply(text, ci, off).speech
                 if self._is_external:
-                    audio, _ext = synth_external(text, self._voice, self._rate)
+                    audio, _ext = synth_external(speech, self._voice, self._rate)
                 else:
-                    audio, words = synth_audio(text, self._voice, self._rate)
+                    audio, words = synth_audio(speech, self._voice, self._rate)
             except Exception:
                 audio = b""
             finally:
@@ -1285,7 +1326,7 @@ class WholeBookCacher:
                 self._bytes_written += len(audio)
             if self._bump_cb is not None:
                 try:
-                    self._bump_cb(self._cache_key, self._voice, self._rate_dir, len(audio))
+                    self._bump_cb(self._cache_key, self._cache_voice_dir, self._rate_dir, len(audio))
                 except Exception:
                     pass
             return True
@@ -1372,6 +1413,10 @@ class SpeechController:
         self._multi_roles = None       # {角色名: voice_id}；None=未启用
         self._multi_dialogues = None   # 当前章对白区间表 {ci: [[start,end,role],...]}
         self._cur_voice = None         # 当前句音色（多人有声按句覆盖，None=用默认语音）
+        # 朗读纠音：provider(book_id)->(全局词典, 本书词典, 按句规则)，按书懒缓存
+        self._pron_provider = None
+        self._pron_cache = {}
+        self._pron_lock = threading.Lock()
         # 逐词高亮：当前这句的词级时间轴（裁剪后已平移）与所属会话令牌
         self._cur_words = []
         self._cur_words_gen = None
@@ -1484,6 +1529,62 @@ class SpeechController:
             self._multi_roles = None
             self._multi_dialogues = None
             self._cur_voice = None
+
+    # ---------- 朗读纠音（全局/本书词典 + 按句规则；缓存按版本隔离） ----------
+    def _ensure_pron_state(self):
+        """兼容测试里绕过 __init__ 构造的 SpeechController。"""
+        if not hasattr(self, "_pron_lock"):
+            self._pron_lock = threading.Lock()
+            self._pron_cache = {}
+            self._pron_provider = None
+
+    def set_pronunciation_provider(self, provider):
+        """注入按书取纠音规则的 provider(book_id)->(global, book, sentences)。"""
+        self._ensure_pron_state()
+        with self._pron_lock:
+            self._pron_provider = provider
+            self._pron_cache.clear()
+
+    def invalidate_pronunciation(self, book_id=None):
+        """纠音规则修改后清缓存；下次取规则自动重算版本。"""
+        self._ensure_pron_state()
+        with self._pron_lock:
+            if book_id is None:
+                self._pron_cache.clear()
+            else:
+                self._pron_cache.pop(str(book_id), None)
+
+    def _pron_context(self, book_id=None):
+        """返回 (PronunciationRules, 版本串)；无 provider 时为空规则、空版本。"""
+        self._ensure_pron_state()
+        bid = str(book_id or getattr(self, "_play_book_id", None)
+                  or getattr(self, "_book_id", None) or "book")
+        with self._pron_lock:
+            hit = self._pron_cache.get(bid)
+            provider = self._pron_provider
+        if hit is not None:
+            return hit
+        g = b = s = None
+        if provider is not None:
+            try:
+                g, b, s = provider(bid)
+            except Exception:
+                g = b = s = None
+        ctx = (PronunciationRules(g, b, s), rules_version(g, b, s))
+        with self._pron_lock:
+            self._pron_cache[bid] = ctx
+        return ctx
+
+    def _pron_version_for(self, book_id=None):
+        return self._pron_context(book_id)[1]
+
+    def _voice_dir_for(self, voice, is_external=False, book_id=None):
+        return _voice_cache_dir(voice, is_external, self._pron_version_for(book_id))
+
+    def _synth_for_book(self, book_id, text, ci, orig_off):
+        """预取线程用：按当前书的纠音规则生成朗读文本后合成。"""
+        speech = self._pron_context(book_id)[0].apply(text, ci, orig_off).speech
+        return self._edge_synthesize(speech)
 
     def _resolve_cur_voice(self, ci, orig_off):
         """多人有声：按句子原文偏移解析该句角色音色；未启用/未命中返回 None（用默认语音）。"""
@@ -1754,7 +1855,7 @@ class SpeechController:
             voice = self._external_voice if is_ext else (self._cur_voice or self._edge_voice)
             rate = int(self._rate)
         key = self._cache_key or self._book_id or "book"
-        _vdir = hashlib.md5(voice.encode("utf-8")).hexdigest()[:16] if is_ext else _sanitize_name(voice)
+        _vdir = self._voice_dir_for(voice, is_ext)
         d = os.path.join(self._tts_cache_dir, key, _vdir, rate_dir_key(rate))
         p = os.path.join(d, f"{int(ci):04d}_{int(off):08d}.mp3")
         try:
@@ -1777,7 +1878,7 @@ class SpeechController:
                 voice = self._external_voice if is_ext else (self._cur_voice or self._edge_voice)
                 rate = int(self._rate)
             key = self._cache_key or self._book_id or "book"
-            _vdir = hashlib.md5(voice.encode("utf-8")).hexdigest()[:16] if is_ext else _sanitize_name(voice)
+            _vdir = self._voice_dir_for(voice, is_ext)
             d = os.path.join(self._tts_cache_dir, key, _vdir, rate_dir_key(rate))
             p = os.path.join(d, "%04d_%08d.words.json" % (int(ci), int(off)))
             if not os.path.exists(p):
@@ -1798,8 +1899,7 @@ class SpeechController:
         """读取上次 progress.json 里保存的章节子集（仅部分缓存时返回 set，全本/无记录返回 None）。"""
         try:
             key = self._ensure_cache_key(bid, book)
-            _vdir = (hashlib.md5(voice.encode("utf-8")).hexdigest()[:16]
-                     if is_external else _sanitize_name(voice))
+            _vdir = _voice_cache_dir(voice, is_external, self._pron_version_for(bid))
             pp = os.path.join(self._tts_cache_dir, key, _vdir, rate_dir_key(rate),
                               "progress.json")
             with open(pp, "r", encoding="utf-8") as f:
@@ -1864,6 +1964,7 @@ class SpeechController:
                     cacher.cancel()
                 except Exception:
                     pass
+            pron_rules, pron_version = self._pron_context(bid)
             cacher = WholeBookCacher(
                 book, bid, self._tts_cache_dir, voice, rate, chapter_indices,
                 bump_cb=self._tts_size_bump, size_cb=self.tts_cache_size,
@@ -1872,6 +1973,7 @@ class SpeechController:
                 is_external=is_external,
                 cache_key=self._ensure_cache_key(bid, book),
                 budget=self._synth_budget,
+                pron_rules=pron_rules, pron_version=pron_version,
             )
             self._book_cachers[bid] = cacher
         cacher.start(resume=resume)
@@ -1900,8 +2002,10 @@ class SpeechController:
             voice = self._edge_voice
             rate = int(self._rate)
         try:
+            pron_rules, pron_version = self._pron_context(bid)
             cacher = WholeBookCacher(book, book_id, self._tts_cache_dir, voice, rate, None,
-                                    cache_key=self._ensure_cache_key(bid, book))
+                                    cache_key=self._ensure_cache_key(bid, book),
+                                    pron_rules=pron_rules, pron_version=pron_version)
             cacher._build_ready.wait(timeout=60)
             prog = cacher._load_progress()
             if prog is None:
@@ -1925,7 +2029,8 @@ class SpeechController:
             voice = self._edge_voice
             rate = int(self._rate)
         root = os.path.join(self._tts_cache_dir, self._ensure_cache_key(bid, book),
-                            _sanitize_name(voice), rate_dir_key(rate))
+                            _voice_cache_dir(voice, False, self._pron_version_for(bid)),
+                            rate_dir_key(rate))
         # 与 WholeBookCacher._build_tasks 完全一致的任务构建（同一套切分/偏移规则）
         tasks = build_tts_tasks(book, voice, False)
         missing = []
@@ -1971,12 +2076,14 @@ class SpeechController:
                     cacher.cancel()  # 停掉暂停待命的旧 worker，避免线程残留
                 except Exception:
                     pass
+            pron_rules, pron_version = self._pron_context(bid)
             cacher = WholeBookCacher(
                 book, bid, self._tts_cache_dir, voice, rate,
                 bump_cb=self._tts_size_bump, size_cb=self.tts_cache_size,
                 flush_cb=self._tts_size_persist, preset_tasks=missing_tasks,
                 cache_key=self._ensure_cache_key(bid, book),
                 budget=self._synth_budget,
+                pron_rules=pron_rules, pron_version=pron_version,
             )
             self._book_cachers[bid] = cacher
         cacher.start(resume=False)
@@ -2070,7 +2177,8 @@ class SpeechController:
                 book, bid, self._tts_cache_dir, self._ensure_cache_key(bid, book),
                 voice, rate, out_dir, prefix, mode=mode,
                 title=getattr(book, "title", "") or "",
-                artist=voice_display_name(voice))
+                artist=voice_display_name(voice),
+                pron_version=self._pron_version_for(bid))
             self._chapter_mergers[bid] = m
         return m.start()
 
@@ -2099,8 +2207,7 @@ class SpeechController:
             if rate is None:
                 rate = int(self._rate)
         key = self._ensure_cache_key(bid, book)
-        _vdir = (hashlib.md5(voice.encode("utf-8")).hexdigest()[:16]
-                 if is_external else _sanitize_name(voice))
+        _vdir = _voice_cache_dir(voice, is_external, self._pron_version_for(bid))
         d = os.path.join(self._tts_cache_dir or "", key, _vdir, rate_dir_key(rate))
         return d, key, voice, int(rate)
 
@@ -2348,9 +2455,18 @@ class SpeechController:
         root = os.path.join(self._tts_cache_dir or "", self.cache_key_for(bid))
         best = None
         best_dir = None
+        cur_ver = self._pron_version_for(bid)
+        want_suffix = ("~p" + cur_ver) if cur_ver else ""
         try:
             if os.path.isdir(root):
                 for v in os.listdir(root):
+                    # 只认当前纠音版本的语音目录：无规则时不看旧 ~p 目录，
+                    # 有规则时不看无版本/旧版本目录，避免旧缓存冒充当前进度。
+                    if cur_ver:
+                        if not v.endswith(want_suffix):
+                            continue
+                    elif "~p" in v:
+                        continue
                     vd = os.path.join(root, v)
                     if not os.path.isdir(vd):
                         continue
@@ -2440,7 +2556,8 @@ class SpeechController:
             rate = int(self._rate)
         bid = str(book_id or "book")
         d = os.path.join(self._tts_cache_dir, self._ensure_cache_key(bid, book),
-                         _sanitize_name(voice), rate_dir_key(rate))
+                         _voice_cache_dir(voice, False, self._pron_version_for(bid)),
+                         rate_dir_key(rate))
         result = {}
         for ci, ch in enumerate(book.chapters):
             try:
@@ -2516,6 +2633,9 @@ class SpeechController:
         拿到即可出声，不必重新合成）。
         """
         self._ensure_thread()
+        # 朗读会话固定用启动这一刻的书 id：整本缓存另一本书时 _book_id 会被改写，
+        # 不能让它影响正在朗读这本书的纠音规则与版本目录。
+        self._play_book_id = str(getattr(self, "_book_id", None) or "book")
         token = self._clock.next()
         # 接管音频输出：先同步静音上一个流，再交给新令牌。旧会话此后无法再开播。
         self._bus.accept(token)
@@ -2761,19 +2881,30 @@ class SpeechController:
                         self._cur_voice = self._resolve_cur_voice(ci, orig_off)
                 # 字幕事件不在合成前发：改成音频真正开始播放的那一刻再发，
                 # 否则网络合成慢时字幕会比声音早 0.3~2 秒（表现为「桌面模式偶尔不同步」）
+                # 纠音只替换送 TTS 的朗读文本；字幕/高亮仍用原文，附带的 speech_map
+                # 让逐词高亮能把朗读文本的 WordBoundary 下标映射回原文显示位置。
+                try:
+                    pron_res = self._pron_context()[0].apply(text, ci, orig_off)
+                except Exception:
+                    pron_res = None
+                speech_text = pron_res.speech if (pron_res is not None and pron_res.changed) else None
                 start_evt = {
                     "type": "sentence_start",
                     "chapter_idx": ci,
                     "char_offset": orig_off,
                     "text": text,
                 }
+                if pron_res is not None and pron_res.changed:
+                    start_evt["speech_map"] = list(pron_res.mapping)
+                    start_evt["speech_text"] = pron_res.speech
                 if self._backend in ("edge", "external"):
                     ok = self._speak_edge(
                         text, gen, ci, orig_off, clean_text, next_clean, chapters,
                         actual_clean_off, start_event=start_evt,
+                        speech_text=speech_text,
                     )
                 else:
-                    ok = self._speak_sapi(text, gen, start_event=start_evt)
+                    ok = self._speak_sapi(speech_text or text, gen, start_event=start_evt)
                 if not ok:
                     return
                 if self._should_stop(gen):
@@ -2839,12 +2970,16 @@ class SpeechController:
         try:
             if backend in ("edge", "external"):
                 try:
-                    audio, _words = self._edge_synthesize(title)
+                    speech_title = self._pron_context()[0].apply(title, None, None).speech or title
+                except Exception:
+                    speech_title = title
+                try:
+                    audio, _words = self._edge_synthesize(speech_title)
                 except Exception:
                     audio = None
                 if audio:
                     return self._speak_edge_play(audio, gen, [], start_event=evt)
-                return self._speak_sapi(title, gen, fallback=True, start_event=evt)
+                return self._speak_sapi(speech_title, gen, fallback=True, start_event=evt)
             return self._speak_sapi(title, gen, start_event=evt)
         except Exception:
             return True
@@ -2965,11 +3100,12 @@ class SpeechController:
                 return None, None, True          # 已越过目标句（文本切分不一致）→ 重建
 
     def _speak_edge(self, text, gen, ci, off, content, next_off, chapters, cl_off=None,
-                    start_event=None):
+                    start_event=None, speech_text=None):
         """Edge 语音：整本缓存命中直接播放；否则复用预取/现场合成；失败回退系统语音。
         多人有声模式逐句独立音色，禁用批量预取（音色随句变化，预取会串音色）。
 
         `start_event`：字幕/高亮事件，等音频真正开始播放时再发（见 `_play_audio_file`）。
+        `speech_text`：纠音后的朗读文本；None 表示本句无需改音，沿用 text。
         """
         cached = self._cached_audio(ci, off) if self._backend in ("edge", "external") else None
         if cached:
@@ -2992,7 +3128,7 @@ class SpeechController:
             # 多人有声：逐句直接合成（按 _cur_voice 独立音色）
             words = []
             try:
-                audio, words = self._edge_synthesize(text)
+                audio, words = self._edge_synthesize(speech_text or text)
             except Exception:
                 audio = None
         else:
@@ -3025,8 +3161,10 @@ class SpeechController:
                         old.close()
                     except Exception:
                         pass
+                bid = str(getattr(self, "_play_book_id", None) or self._book_id or "book")
+                synth_cb = lambda t, c_i, o: self._synth_for_book(bid, t, c_i, o)
                 self._edge_prefetch = _EdgePrefetch(
-                    self._edge_synthesize, chapters, ci, content, next_off,
+                    synth_cb, chapters, ci, content, next_off,
                     _EdgePrefetch.MAX_AHEAD,
                     cache_fn=self._prefetch_cached_audio,
                     budget=self._synth_budget,
@@ -3034,7 +3172,7 @@ class SpeechController:
                 try:
                     self._synth_budget.acquire(high=True)
                     try:
-                        audio, words = self._edge_synthesize(text)
+                        audio, words = self._edge_synthesize(speech_text or text)
                     finally:
                         self._synth_budget.release()
                 except Exception:
@@ -3054,7 +3192,7 @@ class SpeechController:
             except Exception:
                 pass
             self._edge_prefetch = None
-        return self._speak_sapi(text, gen, fallback=True, start_event=start_event)
+        return self._speak_sapi(speech_text or text, gen, fallback=True, start_event=start_event)
 
     def _speak_edge_play(self, audio, gen, words=None, start_event=None):
         """把一句音频字节写成临时文件，交给唯一的播放函数。

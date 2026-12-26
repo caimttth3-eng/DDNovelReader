@@ -110,6 +110,7 @@ class DialogMixin:
             ("word", _T("朗读章节名"),
              _T("开") if self.settings.get("tts_read_title", True) else _T("关"),
              self._toggle_read_title),
+            ("word", _T("朗读纠音"), _T("词典/改音"), self._show_pronunciation_dialog),
             ("keyboard", _T("快捷键说明"), _T("Ctrl/±"), self._show_shortcuts_dialog),
             ("changelog", _T("更新记录"), _T("版本历史"), self._show_changelog_dialog),
             ("about", _T("关于"), _T("版本/作者"), self._show_about),

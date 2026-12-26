@@ -51,7 +51,7 @@ def build_id3v2_tag(title, artist):
 class ChapterAudioMerger:
     def __init__(self, book, book_id, cache_root, cache_key, voice, rate,
                  out_dir, prefix, is_external=False, mode="chapters",
-                 title="", artist=""):
+                 title="", artist="", pron_version=""):
         self._book = book
         self._book_id = str(book_id or "book")
         self._cache_root = cache_root
@@ -64,7 +64,11 @@ class ChapterAudioMerger:
         self._prefix = sanitize_merge_prefix(prefix, getattr(book, "title", "chapter"))
         self._title = str(title or getattr(book, "title", "") or "")
         self._artist = str(artist or voice or "")
-        vdir = os.path.join(self._cache_root, self._cache_key, self._sanitize(voice),
+        _vdir = self._sanitize(voice)
+        _pver = str(pron_version or "").strip()
+        if _pver:
+            _vdir = _vdir + "~p" + _pver
+        vdir = os.path.join(self._cache_root, self._cache_key, _vdir,
                             rate_dir_key(self._rate))
         self._src_dir = vdir
         fname = "merge_whole_progress.json" if self._mode == "whole" else "merge_progress.json"

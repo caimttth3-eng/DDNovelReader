@@ -130,6 +130,11 @@ class NovelReaderBase:
             except Exception:
                 pass
         _set_lang(self.settings.get("ui_lang", "zh"))
+        # 朗读纠音规则 provider：全局词典 / 本书词典 / 按句规则
+        try:
+            self.tts.set_pronunciation_provider(self._pron_rules_for_bid)
+        except Exception:
+            pass
         self._save_timer = None
         self._cache = {}
         self._chapter_sel_busy = False
@@ -744,6 +749,7 @@ class NovelReaderBase:
         self.text_menu.add_command(label=_T("🔖 添加书签/划线"), command=self._add_bookmark_from_selection)
         self.text_menu.add_command(label=_T("进入校对模式"), command=self._toggle_proofread)
         self._proofread_menu_idx = self.text_menu.index("end")
+        self.text_menu.add_command(label=_T("朗读纠音"), command=self._open_pron_dialog)
         self.text_menu.add_command(label=_T("刷新TTS"), command=self._refresh_tts_menu)
         self.text_menu.add_command(label=_T("上一章"), command=lambda: self._goto_chapter(self.chapter_idx - 1))
         self.text_menu.add_command(label=_T("下一章"), command=lambda: self._goto_chapter(self.chapter_idx + 1))
@@ -1501,6 +1507,7 @@ from .winresize_freeze import WinResizeFreezeMixin
 from .engine_ui import EngineMixin
 from .sync_ui import SyncMixin
 from .stats_ui import StatsMixin
+from .pronunciation_ui import PronunciationMixin
 from .i18n import T as _T
 
 
@@ -1522,6 +1529,7 @@ class NovelReaderApp(
     EngineMixin,
     SyncMixin,
     StatsMixin,
+    PronunciationMixin,
 ):
     """多多朗读主应用（由基类 + 各功能 Mixin 组装，行为与原单文件一致）。"""
     pass

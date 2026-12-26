@@ -27,6 +27,7 @@ from .storage import (
 )
 from .tts_engine import SpeechController
 from .speech_word import align_to_display
+from .pronunciation import speech_display_map
 _TTS_REFRESH_BG_LOCK = threading.Lock()
 
 from .i18n import T as _T
@@ -1914,7 +1915,7 @@ class ReaderMixin:
                 self.chapter_idx = ci
                 self.char_offset = off
                 self._render_chapter()
-            self._highlight_sentence(ci, off, text)
+            self._highlight_sentence(ci, off, text, speech_map=evt.get("speech_map"))
             lyr = getattr(self, "_lyric", None)
             if lyr is not None:
                 try:
@@ -1963,7 +1964,7 @@ class ReaderMixin:
             # 非阻塞提示。注意：Edge 联网失败会回退本地语音并继续朗读，
             # 此时不能把按钮重置为“开始朗读”，真正的结束由 “stopped” 事件统一处理。
             self._flash_status(evt.get("message", _T("朗读出错")))
-    def _highlight_sentence(self, ci, off, text):
+    def _highlight_sentence(self, ci, off, text, speech_map=None):
         content = self.book.chapters[ci].content
         line, col = self._transformed_pos(content, off)
         start = f"{line}.{col}"
@@ -2025,7 +2026,7 @@ class ReaderMixin:
         except Exception:
             disp = ""
         self._word_ctx = {"ci": ci, "start": anchor, "clean": textconv.convert(text or "", self._text_convert_mode()),
-                          "display": disp, "map": None}
+                          "display": disp, "map": None, "speech_map": speech_map}
         self._start_word_tick()
         if self._page_active():
             # 分页模式：页内不滚屏；句子越页才整页翻（见 _page_follow_offset）
@@ -2137,7 +2138,12 @@ class ReaderMixin:
             return None
         if ctx.get("map") is None:
             try:
-                ctx["map"] = align_to_display(ctx.get("clean") or "", ctx.get("display") or "")
+                smap = ctx.get("speech_map")
+                if smap:
+                    ctx["map"] = speech_display_map(
+                        smap, ctx.get("clean") or "", ctx.get("display") or "")
+                else:
+                    ctx["map"] = align_to_display(ctx.get("clean") or "", ctx.get("display") or "")
             except Exception:
                 ctx["map"] = []
         return ctx.get("map")

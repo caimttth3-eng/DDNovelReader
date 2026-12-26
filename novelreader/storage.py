@@ -188,6 +188,7 @@ DEFAULT_SETTINGS = {
     "first_line_indent": True, # 段落首行缩进二个字
     "tts_sentence_gap": 0.10,  # 句子停顿间隔（秒）
     "tts_read_title": True,    # 每章开头朗读章节名
+    "tts_pron_dict": [],       # 全局朗读纠音词典：[{"from": 原文, "to": 朗读文本}]
     "tts_chapter_gap": 0.80,   # 章节之间的停顿（秒）
     "tts_cache_dir": "",       # 自定义整本语音缓存根目录（空=默认 %APPDATA%\\DDNovelReader\\tts_cache）
     "tts_cache_workers": 6,   # 语音合成总线程数（3~12，直读预取与整本缓存共用，超过 6 易被微软限流）
