@@ -5,6 +5,17 @@
 
 ## 已实装（勾选留档）
 
+### v2.4.3（2026-12-26 归档）：新书架 + Legado 书源（对齐移动端 1.4.0）
+
+- [x] **新书架双视图**：默认封面网格（虚拟渲染、懒加载封面、可见卡片进度实时更新）+ 列表视图切换，保留旧 `shelf_tree` 同步兼容
+- [x] **搜索与筛选**：书名/作者/标签/系列/出版社搜索，全部/在读/未读/读完状态筛选，进度/书名/大小/时间排序
+- [x] **书籍元数据与封面**：`storage.py` 扩展 author/series/series_index/tags/rating/status/publisher/pubdate/isbn/language/cover 字段并归一化；`shelf_meta.py` 实现筛选排序、默认封面生成与首章插图/用户封面提取
+- [x] **编辑入口**：`book_meta_ui.py` 单本编辑与批量编辑（追加标签、系列、作者、状态），书架右键与工具条均可进入
+- [x] **Legado 书源**：`legado_rule.py` 规则引擎子集（默认语法、@css、@xpath、@json、`||`/`&&`/`%%`、`##` 替换）+ `book_source.py` 模型/持久化/搜索/详情/目录/正文/整本抓取；含 JS 或登录书源标记不支持
+- [x] **书源界面**：`book_source_ui.py` 书源管理、搜索、详情、整本抓取入书架；工作线程改 `queue.Queue` + 主线程轮询
+- [x] **回归**：`tests/test_shelf_sources.py`、`tests/test_shelf_ui.py` 全绿；`test_gui.py`、`test_features.py` 与 v2.4.1/v2.4.2 相关 14 个测试脚本 EXIT=0
+- [x] **指南归档**：坑 88 记录 `_dpi.geometry` 参数写法、网格/列表选中同步与 Canvas 卡片坐标命中
+
 ### v2.4.2（2026-12-26 归档）：修复整本缓存偶发网络失败后卡住、点继续无效
 
 - [x] **单句失败自动重试**：`WholeBookCacher` 对单句合成失败最多尝试 3 次（退避 0.5s / 1.5s，等待可被暂停、取消立即打断）；失败索引进入 `_retry_heap`，不再领取后直接丢弃

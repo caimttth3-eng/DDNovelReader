@@ -170,6 +170,46 @@ def audio_cache_dirs(root, cache_key):
     return out
 
 
+BOOK_META_FIELDS = {
+    "author": "", "series": "", "series_index": 0.0,
+    "tags": [], "rating": 0.0, "status": "",
+    "publisher": "", "pubdate": "", "isbn": "", "language": "",
+    "cover": "", "updated_at": 0.0,
+}
+BOOK_META_EDITABLE = (
+    "title", "author", "series", "series_index", "tags", "rating", "status",
+    "publisher", "pubdate", "isbn", "language", "cover",
+)
+
+
+def normalize_book_meta(meta):
+    """补齐新书架元数据字段，不改已有值；旧书首次加载即可参与筛选排序。"""
+    if not isinstance(meta, dict):
+        return meta
+    for k, v in BOOK_META_FIELDS.items():
+        if k not in meta:
+            meta[k] = list(v) if isinstance(v, list) else v
+    if not isinstance(meta.get("tags"), list):
+        raw = meta.get("tags")
+        if isinstance(raw, str):
+            meta["tags"] = [x.strip() for x in raw.replace("，", ",").split(",") if x.strip()]
+        else:
+            meta["tags"] = []
+    try:
+        meta["series_index"] = float(meta.get("series_index") or 0)
+    except Exception:
+        meta["series_index"] = 0.0
+    try:
+        meta["rating"] = max(0.0, min(5.0, float(meta.get("rating") or 0)))
+    except Exception:
+        meta["rating"] = 0.0
+    try:
+        meta["updated_at"] = float(meta.get("updated_at") or 0)
+    except Exception:
+        meta["updated_at"] = 0.0
+    return meta
+
+
 DEFAULT_SETTINGS = {
     "font_family": "微软雅黑",
     "font_size": 17,
@@ -228,6 +268,11 @@ class Storage:
                 self.data = {"books": {}, "settings": dict(DEFAULT_SETTINGS)}
         self.data.setdefault("books", {})
         self.data.setdefault("settings", {})
+        try:
+            for _b in self.data["books"].values():
+                normalize_book_meta(_b)
+        except Exception:
+            pass
         # 删除墓碑：{content_key: {"deleted_at": 秒, "title": 书名}}
         # 本机删掉的书不再留条目，但必须留一条"删除事件"给同步，
         # 否则对端只看到"本机没有这本书"，会把书又推回来（iCloud 同款墓碑逻辑）。
@@ -269,6 +314,7 @@ class Storage:
         return hashlib.md5(key.encode("utf-8")).hexdigest()[:16]
 
     def add_book(self, meta):
+        normalize_book_meta(meta)
         self.data["books"][meta["id"]] = meta
         # 重新导入同一本书 = 撤销它之前的删除墓碑，否则同步会把这本书再删掉一次
         ck = str(meta.get("content_key") or "").strip()
@@ -279,6 +325,19 @@ class Storage:
 
     def get_book(self, bid):
         return self.data["books"].get(bid)
+
+    def update_book_meta(self, bid, fields):
+        """更新书籍信息（作者/系列/标签/评分/状态/封面等），返回更新后的 meta。"""
+        b = self.data["books"].get(bid)
+        if not b:
+            return None
+        for k in BOOK_META_EDITABLE:
+            if k in fields:
+                b[k] = fields[k]
+        normalize_book_meta(b)
+        b["updated_at"] = time.time()
+        self.save()
+        return b
 
     def all_books(self):
         return self.data["books"]

@@ -42,7 +42,8 @@ from .constants import (
     GMEM_ZEROINIT,
     _copy_files_to_clipboard,
 )
-from .skin import RoundButton, apply_app_theme, install_skin_watcher, make_skin_scrollbar
+from .skin import (RoundButton, apply_app_theme, install_skin_watcher,
+                   make_skin_scrollbar, RoundedEntry, resolve_palette)
 
 
 def apply_window_icon(root, ico_path):
@@ -507,6 +508,11 @@ class NovelReaderBase:
     def _apply_ui_theme(self, name=None):
         """应用全新深蓝夜幕皮肤（G·风暴夜幕），并让所有已开/新开窗口统一换肤。"""
         apply_app_theme(self, name or self.settings.get("ui_theme", DEFAULT_UI_THEME))
+        try:
+            if hasattr(self, "shelf_grid"):
+                self._draw_shelf_grid()
+        except Exception:
+            pass
     def restore_window(self):
         """单实例激活：把已有主窗口还原并置前（取消最小化 / 拉回前台）。"""
         try:
@@ -590,27 +596,84 @@ class NovelReaderBase:
         self._sash_guide = None
         self._install_sash_drag()
 
-        # 左侧：书架
+        # 左侧：书架（新书架：封面网格/列表，搜索、状态筛选、书籍信息与书源入口）
         left = tk.Frame(self._inner_paned, width=280)
         self._left = left
+        _, _sh_pal = resolve_palette(self.settings.get("ui_theme", ""))
 
         shelf_header = tk.Button(left, text=_T("📚 我的书架"), font=("微软雅黑", 11, "bold"),
                                   relief="flat", cursor="hand2", anchor="w",
                                   command=self._open_cache_folder)
         shelf_header.pack(fill="x")
 
-        shelf_frame = tk.Frame(left)
-        # 书架用 Treeview（详细信息视图）
+        # 搜索框 + 视图/筛选工具条
+        shelf_tools = tk.Frame(left, bg=_sh_pal["bg"])
+        shelf_tools.pack(fill="x", pady=(_dpi.px(left, 4), _dpi.px(left, 2)))
+        self.shelf_search_var = tk.StringVar()
+        self.shelf_search_entry = RoundedEntry(
+            shelf_tools, textvariable=self.shelf_search_var, palette=_sh_pal,
+            height=30, font=("微软雅黑", 9))
+        self.shelf_search_entry.pack(fill="x")
+        try:
+            self.shelf_search_entry.entry.bind("<KeyRelease>", self._on_shelf_filter_changed)
+        except Exception:
+            pass
+        self._shelf_view = "grid"          # 默认封面网格，可切回列表
+        self._shelf_status_filter = "all"
+        self._shelf_tag_filter = ""
+        self._shelf_series_filter = ""
+        self._shelf_cover_cache = {}
+        self._shelf_selected = []
+        self._shelf_visible_bids = []
+        view_row = tk.Frame(left, bg=_sh_pal["bg"])
+        view_row.pack(fill="x", pady=(0, _dpi.px(left, 3)))
+        self._shelf_filter_btns = {}
+        for code, text in (("all", _T("全部")), ("reading", _T("在读")),
+                           ("unread", _T("未读")), ("done", _T("读完"))):
+            b = RoundButton(view_row, text=text, height=26, padx=7, font=("微软雅黑", 8),
+                            command=lambda c=code: self._set_shelf_status_filter(c))
+            b.pack(side="left", padx=(0, _dpi.px(left, 3)))
+            self._shelf_filter_btns[code] = b
+        toggle_row = tk.Frame(left, bg=_sh_pal["bg"])
+        toggle_row.pack(fill="x", pady=(0, _dpi.px(left, 4)))
+        self._shelf_view_btn = RoundButton(toggle_row, text=_T("列表"), height=26, padx=10,
+                                           font=("微软雅黑", 8),
+                                           command=self._toggle_shelf_view_mode)
+        self._shelf_view_btn.pack(side="left")
+        RoundButton(toggle_row, text=_T("编辑信息"), height=26, padx=10, font=("微软雅黑", 8),
+                    command=self._edit_selected_book_meta).pack(side="left", padx=(_dpi.px(left, 4), 0))
+        RoundButton(toggle_row, text=_T("书源搜索"), height=26, padx=10, font=("微软雅黑", 8),
+                    command=self._open_book_source_search).pack(side="left", padx=(_dpi.px(left, 4), 0))
+
+        shelf_body = tk.Frame(left, bg=_sh_pal["bg"])
+        self._shelf_body = shelf_body
+
+        # 封面网格（Canvas 虚拟渲染，只画可见卡片）
+        self.shelf_grid = tk.Canvas(shelf_body, highlightthickness=0, bd=0,
+                                    bg=_sh_pal["bg"], yscrollincrement=_dpi.px(left, 24))
+        self._shelf_grid_sb = self._make_scrollbar(shelf_body, self.shelf_grid.yview)
+        self.shelf_grid.configure(yscrollcommand=self._shelf_grid_sb.set)
+        self.shelf_grid.bind("<Configure>", lambda e: self._draw_shelf_grid())
+        self.shelf_grid.bind("<MouseWheel>", self._shelf_grid_mousewheel)
+        self.shelf_grid.bind("<Button-1>", self._shelf_grid_click)
+        self.shelf_grid.bind("<Double-Button-1>", self._shelf_grid_double)
+        self.shelf_grid.bind("<Button-3>", self._popup_shelf_menu)
+        self.shelf_grid.bind("<Control-a>", self._shelf_select_all)
+        self.shelf_grid.bind("<Control-A>", self._shelf_select_all)
+
+        shelf_frame = tk.Frame(shelf_body)
+        self._shelf_list_frame = shelf_frame
+        # 书架用 Treeview（详细信息视图，保持旧接口/旧测试兼容）
         cols = ("progress", "title", "size", "time")
         self.shelf_tree = ttk.Treeview(shelf_frame, columns=cols, show="headings", selectmode="extended")
         self.shelf_tree.heading("progress", text=_T("进度"), command=lambda: self._shelf_sort("progress"))
         self.shelf_tree.heading("title", text=_T("书名"), command=lambda: self._shelf_sort("title"))
         self.shelf_tree.heading("size", text=_T("大小"), command=lambda: self._shelf_sort("size"))
         self.shelf_tree.heading("time", text=_T("时间"), command=lambda: self._shelf_sort("time"))
-        self.shelf_tree.column("progress", width=55, anchor="center", stretch=False)
-        self.shelf_tree.column("title", width=160, anchor="w", stretch=True)
-        self.shelf_tree.column("size", width=65, anchor="e", stretch=False)
-        self.shelf_tree.column("time", width=80, anchor="center", stretch=False)
+        self.shelf_tree.column("progress", width=_dpi.px(left, 55), anchor="center", stretch=False)
+        self.shelf_tree.column("title", width=_dpi.px(left, 160), anchor="w", stretch=True)
+        self.shelf_tree.column("size", width=_dpi.px(left, 65), anchor="e", stretch=False)
+        self.shelf_tree.column("time", width=_dpi.px(left, 80), anchor="center", stretch=False)
         sb = self._make_scrollbar(shelf_frame, self.shelf_tree.yview)
         self.shelf_tree.configure(yscrollcommand=sb.set)
         sb.pack(side="right", fill="y")
@@ -622,8 +685,6 @@ class NovelReaderBase:
         self.shelf_tree.bind("<ButtonRelease-1>", self._shelf_drag_end)
         self.shelf_tree.bind("<Control-a>", self._shelf_select_all)
         self.shelf_tree.bind("<Control-A>", self._shelf_select_all)
-        if sys.platform == "darwin":
-            self.shelf_tree.bind("<Command-a>", self._shelf_select_all)
         self.shelf_tree.bind("<Return>", lambda e: self._open_selected())
         self.shelf_tree.bind("<Button-3>", self._popup_shelf_menu)
         # 拖拽导入：拖文件到书架区或主窗口任意位置即可导入
@@ -636,6 +697,11 @@ class NovelReaderBase:
         self.shelf_menu.add_command(label=_T("打开书籍"), command=self._open_selected)
         self.shelf_menu.add_separator()
         self.shelf_menu.add_command(label=_T("添加书籍"), command=self._add_book)
+        self.shelf_menu.add_command(label=_T("书源搜索"), command=self._open_book_source_search)
+        self.shelf_menu.add_command(label=_T("书源管理"), command=self._open_book_source_manager)
+        self.shelf_menu.add_separator()
+        self.shelf_menu.add_command(label=_T("编辑书籍信息"), command=self._edit_selected_book_meta)
+        self.shelf_menu.add_command(label=_T("批量编辑"), command=self._batch_edit_selected_meta)
         self.shelf_menu.add_separator()
         self.shelf_menu.add_command(label=_T("复制原文件"), command=self._copy_book_file)
         self.shelf_menu.add_command(label=_T("复制书名"), command=self._copy_book_title)
@@ -672,7 +738,9 @@ class NovelReaderBase:
         RoundButton(back_row, text=_T("还原书架"), command=self._restore_library,
                     stretch=True, height=30, padx=8).pack(
             side="left", fill="x", expand=True, pady=2, padx=(2, 2))
-        shelf_frame.pack(fill="both", expand=True, pady=(0, 4))
+        shelf_body.pack(fill="both", expand=True, pady=(0, 4))
+        self.shelf_grid.pack(side="left", fill="both", expand=True)
+        self._shelf_grid_sb.pack(side="right", fill="y")
         self._shelf_visible = False
 
         read_frame = tk.Frame(self._inner_paned)
@@ -1492,6 +1560,9 @@ class NovelReaderBase:
 
 # ============ Mixin 组装 ============
 from .shelf_ui import ShelfMixin
+from .new_shelf_ui import NewShelfMixin
+from .book_meta_ui import BookMetaMixin
+from .book_source_ui import BookSourceMixin
 from .import_ui import ImportMixin
 from .reader_ui import ReaderMixin
 from .theme_ui import ThemeMixin
@@ -1513,6 +1584,9 @@ from .i18n import T as _T
 
 class NovelReaderApp(
     NovelReaderBase,
+    NewShelfMixin,
+    BookMetaMixin,
+    BookSourceMixin,
     ShelfMixin,
     ImportMixin,
     ReaderMixin,
