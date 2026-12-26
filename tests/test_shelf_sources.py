@@ -171,6 +171,41 @@ def main():
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
 
+    print("== 内置默认书源与多行 searchUrl ==")
+    from novelreader.default_book_sources import DEFAULT_BOOK_SOURCES_JSON
+    defaults = BookSource.parse_list(DEFAULT_BOOK_SOURCES_JSON, start_id=1)
+    check("内置书源数量与兼容性", len(defaults) >= 8 and all(s.supported for s in defaults),
+          f"n={len(defaults)} bad={[s.name for s in defaults if not s.supported]}")
+    check("内置书源默认启用并分组内置", all(s.enabled and s.group == "内置" for s in defaults))
+    tmpdef = tempfile.mkdtemp(prefix="dd_default_src_")
+    old_env = os.environ.get("DOUBAO_NOVEL_DATA")
+    try:
+        os.environ["DOUBAO_NOVEL_DATA"] = tmpdef
+        seeded = BookSourceStore()
+        loaded = seeded.load(force=True)
+        check("首次加载自动写入内置书源", len(loaded) == len(defaults)
+              and os.path.exists(os.path.join(tmpdef, "book_sources.json")))
+        seeded2 = BookSourceStore()
+        seeded2.load(force=True)
+        seeded2.clear()
+        seeded3 = BookSourceStore()
+        seeded3.load(force=True)
+        check("清空后不再重新塞入内置书源", len(seeded3.sources) == 0)
+    finally:
+        if old_env is None:
+            os.environ.pop("DOUBAO_NOVEL_DATA", None)
+        else:
+            os.environ["DOUBAO_NOVEL_DATA"] = old_env
+        shutil.rmtree(tmpdef, ignore_errors=True)
+
+    ml = json.loads(json.dumps(SOURCE_JSON[0]))
+    ml["searchUrl"] = 'http://t.local/search.php,{\n "method":"POST",\n "body":"searchkey={{key}}&page={{page}}"\n}'
+    s_ml = BookSource.from_json(ml, 99)
+    eng_ml = BookSourceEngine(http=FakeHTTP({}))
+    url, method, body, headers, unsup = eng_ml._build_search_request(s_ml, "诡 秘", 2)
+    check("多行 searchUrl 选项解析为 POST", method == "POST" and not unsup
+          and body == "searchkey=%E8%AF%A1%20%E7%A7%98&page=2", f"{method}/{body}")
+
     print("== 书架元数据/筛选/封面 ==")
     meta = {"title": "星火", "author": "作者甲", "series": "银河", "series_index": 2,
             "tags": ["科幻", "测试"], "publisher": "某社", "progress": {"percent": 12.0}}

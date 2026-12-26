@@ -14,6 +14,8 @@
 - [x] **Legado 书源**：`legado_rule.py` 规则引擎子集（默认语法、@css、@xpath、@json、`||`/`&&`/`%%`、`##` 替换）+ `book_source.py` 模型/持久化/搜索/详情/目录/正文/整本抓取；含 JS 或登录书源标记不支持
 - [x] **书源界面**：`book_source_ui.py` 书源管理、搜索、详情、整本抓取入书架；工作线程改 `queue.Queue` + 主线程轮询；内置导入教程弹窗与「AI 生成书源」弹窗（填网站生成提示词，要求 AI 输出无 JS 的 Legado JSON 或说明 F12 提取 JS 解密逻辑的方法）
 - [x] **弹窗布局修复**：书源管理底部操作栏改 `side="bottom"` 先布局并加高默认尺寸，解决 150% 缩放下按钮被挤出窗口不可见
+- [x] **内置可用书源**：`novelreader/default_book_sources.py` 随程序内置 11 个来自 `luanmuc/legado-book-sources` 的 Legado 书源（笔趣阁6/14/18、玄幻阁书1、不爱小说、东滩小说、乐库小说2、书海阁子1、八月文学、去读书书2、九五小说2），三本书实测搜索/详情/目录/正文全链路通过；首次运行自动写入 `book_sources.json` 并默认启用，用户清空后不再回填
+- [x] **书源引擎多行 searchUrl 修复**：不再只取第一行，能正确解析跨行 JSON 选项中的 POST/body/headers，并补充动态模板/JS 检测（含 `ruleBookInfo`）
 - [x] **回归**：`tests/test_shelf_sources.py`、`tests/test_shelf_ui.py` 全绿；`test_gui.py`、`test_features.py` 与 v2.4.1/v2.4.2 相关 14 个测试脚本 EXIT=0
 - [x] **指南归档**：坑 88 记录 `_dpi.geometry` 参数写法、网格/列表选中同步与 Canvas 卡片坐标命中
 

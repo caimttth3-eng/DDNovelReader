@@ -222,10 +222,12 @@ class BookSource:
         if self.type != 0:
             return "非文本类书源"
         all_txt = [self.search_url]
-        for m in (self.search_rule, self.toc_rule, self.content_rule):
+        for m in (self.search_rule, self.book_info_rule, self.toc_rule, self.content_rule):
             all_txt.extend("" if v is None else str(v) for v in m.values())
         if self._UNSUPPORTED_JS.search("\n".join(all_txt)):
             return "包含 JS 动态规则"
+        if re.search(r"\{\{(?!\s*(?:key|searchKey|page|searchPage)\s*\}\})", self.search_url or ""):
+            return "包含不支持的动态模板"
         login_ui = self.raw.get("loginUi")
         if isinstance(login_ui, list) and login_ui:
             return "需要登录"
@@ -360,6 +362,15 @@ class BookSourceStore:
                                         break
                     except Exception:
                         pass
+                except Exception:
+                    self._sources = []
+            elif self.path is None:
+                # 首次运行且数据目录尚无 book_sources.json：写入随程序内置的可用书源
+                try:
+                    from .default_book_sources import DEFAULT_BOOK_SOURCES_JSON
+                    self._sources = BookSource.parse_list(DEFAULT_BOOK_SOURCES_JSON, start_id=1)
+                    if self._sources:
+                        self.save()
                 except Exception:
                     self._sources = []
             self._loaded = True
@@ -527,12 +538,6 @@ class BookSourceEngine:
 
     def _build_search_request(self, source, key, page=1):
         raw = (source.search_url or "").strip()
-        first = ""
-        for line in raw.splitlines():
-            if line.strip():
-                first = line.strip()
-                break
-        raw = first
         if not raw:
             return "", "GET", None, dict(source.header), False
         opt = None

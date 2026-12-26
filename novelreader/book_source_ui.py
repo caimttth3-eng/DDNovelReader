@@ -90,7 +90,7 @@ class BookSourceMixin:
         outer = tk.Frame(top, bg=bg)
         outer.pack(fill="both", expand=True, padx=P(14), pady=P(12))
         tip_text = _T(
-            "导入步骤：1. 取得 Legado（阅读）书源 JSON 文件或 JSON 文本；"
+            "已内置 11 个可用书源，可直接点「书源搜索」使用。导入步骤：1. 取得 Legado（阅读）书源 JSON 文件或 JSON 文本；"
             "2. 点「导入文件」选择 .json，或复制 JSON 后点「从剪贴板导入」；"
             "3. 选中书源点「启用/停用」；4. 点「书源搜索」输入书名或作者，"
             "选中结果查看详情并抓取整本。含 JS 或需登录的书源不支持。"
@@ -237,6 +237,9 @@ class BookSourceMixin:
         outer = tk.Frame(top, bg=bg)
         outer.pack(fill="both", expand=True, padx=P(16), pady=P(14))
         text = _T(
+            "零、直接使用内置书源\n"
+            "程序首次运行已自带 11 个可用书源并默认启用，无需导入；"
+            "直接打开「书源搜索」，输入书名或作者搜索即可。\n\n"
             "一、导入现成书源\n"
             "1. 准备 Legado（阅读）书源 JSON：可以是书源分享页下载的 .json 文件，"
             "也可以复制网页里以 [ 开头的 JSON 文本。\n"
