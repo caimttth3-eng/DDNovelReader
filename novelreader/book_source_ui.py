@@ -17,6 +17,34 @@ from .skin import RoundedCard, RoundedEntry, RoundButton, resolve_palette
 from .storage import data_dir, art_dir, resolve_cache_dir
 
 
+def _build_ai_book_source_prompt(url):
+    """生成给 AI 的书源制作提示词：用户填网站，复制给 AI 产出可导入的 Legado JSON。"""
+    u = (url or "").strip()
+    if u and "://" not in u:
+        u = "https://" + u
+    return (
+        "你是一个熟悉 Legado（阅读）书源规则的前端工程师。请分析下面这个小说网站，"
+        "并生成一份可直接导入「多多朗读」的书源 JSON：\n\n"
+        "网站地址：" + (u or "（请填写网站地址）") + "\n\n"
+        "要求：\n"
+        "1. 只输出 JSON 数组，不要解释、不要 Markdown 代码块；每个元素是一本书源。\n"
+        "2. 每个书源必须包含：bookSourceName、bookSourceUrl、bookSourceGroup、"
+        "bookSourceType（0 表示文本）、enabled（true）、searchUrl、"
+        "ruleSearch（bookList/name/author/bookUrl/coverUrl/intro/kind/lastChapter）、"
+        "ruleBookInfo（name/author/coverUrl/intro/tocUrl）、"
+        "ruleToc（chapterList/chapterName/chapterUrl）、ruleContent（content）。\n"
+        "3. searchUrl 用 {{key}} 表示搜索词、{{page}} 表示页码；按网站实际的 GET 或 POST 形式填写。\n"
+        "4. 规则只能使用本程序支持的写法：默认 Legado 语法、@css:、@xpath:、@json:、"
+        "&&（拼接）、||（取第一个非空）、%%（拼接）、##正则##替换。"
+        "禁止使用 <js>、@js:、webView、需要登录或 Cookie 的接口。\n"
+        "5. 请先确认网站搜索、详情、目录、正文的真实请求和 HTML/JSON 结构，不要凭空编造。"
+        "如果目录或正文依赖 JS 解密，请说明在浏览器开发者工具（F12 → Network）中查看哪些 JS 文件、"
+        "接口和参数，如何提取其中的解密逻辑，并尽量改写为普通 HTTP 请求 + 正则/JSON 规则；"
+        "确实无法改写时，不要输出带 JS 的书源，改为单独说明缺少的接口、参数和解密步骤。\n"
+        "6. 输出前校验 JSON 语法与字段名，确保能被桌面端直接解析导入。\n"
+    )
+
+
 class BookSourceMixin:
     # ------------------------------------------------------------ 管理弹窗
     def _bs_store(self):
@@ -56,14 +84,28 @@ class BookSourceMixin:
         except Exception:
             pass
         P = lambda v: _dpi.px(top, v)
-        _dpi.geometry(top, "760x500")
-        top.minsize(_dpi.minsize(top, 600, 400))
+        _dpi.geometry(top, "840x580")
+        top.minsize(_dpi.minsize(top, 620, 420))
 
         outer = tk.Frame(top, bg=bg)
         outer.pack(fill="both", expand=True, padx=P(14), pady=P(12))
-        tip = tk.Label(outer, text=_T("导入 Legado（阅读）书源 JSON 文件或剪贴板文本；含 JS 或需登录的书源会标记为不支持。"),
-                       bg=bg, fg=pal["muted"], font=("微软雅黑", 9), anchor="w")
+        tip_text = _T(
+            "导入步骤：1. 取得 Legado（阅读）书源 JSON 文件或 JSON 文本；"
+            "2. 点「导入文件」选择 .json，或复制 JSON 后点「从剪贴板导入」；"
+            "3. 选中书源点「启用/停用」；4. 点「书源搜索」输入书名或作者，"
+            "选中结果查看详情并抓取整本。含 JS 或需登录的书源不支持。"
+        )
+        tip = tk.Label(outer, text=tip_text, bg=bg, fg=pal["muted"], font=("微软雅黑", 9),
+                       anchor="w", justify="left", wraplength=P(800))
         tip.pack(fill="x", pady=(0, P(8)))
+
+        count_var = tk.StringVar(value="")
+        status_lbl = tk.Label(outer, textvariable=count_var, bg=bg, fg=pal["muted"],
+                              font=("微软雅黑", 9), anchor="w")
+        status_lbl.pack(side="bottom", fill="x", pady=(P(6), 0))
+
+        bar = tk.Frame(outer, bg=bg)
+        bar.pack(side="bottom", fill="x", pady=(P(8), 0))
 
         card = RoundedCard(outer, palette=pal, padx=10, pady=10)
         card.pack(fill="both", expand=True)
@@ -83,11 +125,6 @@ class BookSourceMixin:
         tree.configure(yscrollcommand=sb.set)
         sb.pack(side="right", fill="y")
         tree.pack(side="left", fill="both", expand=True)
-
-        count_var = tk.StringVar(value="")
-        status_lbl = tk.Label(outer, textvariable=count_var, bg=bg, fg=pal["muted"],
-                              font=("微软雅黑", 9), anchor="w")
-        status_lbl.pack(fill="x", pady=(P(6), 0))
 
         def refresh():
             tree.delete(*tree.get_children())
@@ -161,8 +198,6 @@ class BookSourceMixin:
                 store.remove(int(sid))
             refresh()
 
-        bar = tk.Frame(outer, bg=bg)
-        bar.pack(fill="x", pady=(P(8), 0))
         RoundButton(bar, text=_T("导入文件"), command=import_file, height=32, padx=14,
                     font=("微软雅黑", 10)).pack(side="left")
         RoundButton(bar, text=_T("从剪贴板导入"), command=import_clipboard, height=32, padx=14,
@@ -171,11 +206,151 @@ class BookSourceMixin:
                     font=("微软雅黑", 10)).pack(side="left", padx=(P(8), 0))
         RoundButton(bar, text=_T("删除"), command=remove_selected, kind="danger", height=32, padx=14,
                     font=("微软雅黑", 10)).pack(side="left", padx=(P(8), 0))
+        RoundButton(bar, text=_T("导入教程"), command=lambda: self._open_book_source_tutorial(top),
+                    height=32, padx=14, font=("微软雅黑", 10)).pack(side="left", padx=(P(8), 0))
+        RoundButton(bar, text=_T("AI 生成书源"), command=lambda: self._open_book_source_ai(top),
+                    height=32, padx=14, font=("微软雅黑", 10)).pack(side="left", padx=(P(8), 0))
         RoundButton(bar, text=_T("关闭"), command=top.destroy, height=32, padx=16,
                     font=("微软雅黑", 10)).pack(side="right")
         refresh()
         try:
             self._center_window(top)
+        except Exception:
+            pass
+        return top
+
+    # ------------------------------------------------------------ 导入教程
+    def _open_book_source_tutorial(self, parent=None):
+        _, pal = resolve_palette(self.settings.get("ui_theme", ""))
+        bg = pal["bg"]
+        top = tk.Toplevel(parent or self.root)
+        top.title(_T("书源导入教程"))
+        top.configure(bg=bg)
+        try:
+            top.transient(parent or self.root)
+        except Exception:
+            pass
+        P = lambda v: _dpi.px(top, v)
+        _dpi.geometry(top, "700x600")
+        top.minsize(_dpi.minsize(top, 560, 420))
+
+        outer = tk.Frame(top, bg=bg)
+        outer.pack(fill="both", expand=True, padx=P(16), pady=P(14))
+        text = _T(
+            "一、导入现成书源\n"
+            "1. 准备 Legado（阅读）书源 JSON：可以是书源分享页下载的 .json 文件，"
+            "也可以复制网页里以 [ 开头的 JSON 文本。\n"
+            "2. 打开「书源管理」，点「导入文件」选择 .json；"
+            "若已复制 JSON，直接点「从剪贴板导入」。\n"
+            "3. 导入后在列表选中书源，点「启用/停用」将其设为启用。\n"
+            "4. 回到「书源搜索」，输入书名或作者，点「搜索」；"
+            "选中结果后点「查看详情/抓取」，再点「抓取整本加入书架」。\n\n"
+            "二、没有现成书源：用 AI 生成\n"
+            "1. 点「AI 生成书源」，填写小说网站地址，点「生成提示词」。\n"
+            "2. 点「复制提示词」，发给支持联网/分析网页的 AI。\n"
+            "3. 把 AI 返回的 JSON（只保留 [ 到 ] 的部分）复制回来，"
+            "在「书源管理」点「从剪贴板导入」；也可先保存为 .json 再导入。\n\n"
+            "三、支持范围\n"
+            "支持默认 Legado 规则、@css:、@xpath:、@json:、&&、||、%%、##替换；"
+            "含 <js>、@js:、webView 或需要登录/Cookie 的书源会标记为「不支持」，"
+            "搜索和抓取时会跳过。"
+        )
+        lbl = tk.Label(outer, text=text, bg=bg, fg=pal["fg"], justify="left", anchor="nw",
+                       font=("微软雅黑", 10), wraplength=P(650))
+        lbl.pack(fill="both", expand=True)
+
+        bar = tk.Frame(outer, bg=bg)
+        bar.pack(fill="x", pady=(P(10), 0))
+        RoundButton(bar, text=_T("AI 生成书源"),
+                    command=lambda: self._open_book_source_ai(top),
+                    kind="primary", height=32, padx=16, font=("微软雅黑", 10, "bold")).pack(side="left")
+        RoundButton(bar, text=_T("关闭"), command=top.destroy, height=32, padx=16,
+                    font=("微软雅黑", 10)).pack(side="right")
+        try:
+            self._center_window(top)
+        except Exception:
+            pass
+        return top
+
+    # ------------------------------------------------------------ AI 生成书源
+    def _open_book_source_ai(self, parent=None):
+        _, pal = resolve_palette(self.settings.get("ui_theme", ""))
+        bg = pal["bg"]
+        top = tk.Toplevel(parent or self.root)
+        top.title(_T("AI 生成书源"))
+        top.configure(bg=bg)
+        try:
+            top.transient(parent or self.root)
+        except Exception:
+            pass
+        P = lambda v: _dpi.px(top, v)
+        _dpi.geometry(top, "720x600")
+        top.minsize(_dpi.minsize(top, 560, 440))
+
+        outer = tk.Frame(top, bg=bg)
+        outer.pack(fill="both", expand=True, padx=P(16), pady=P(14))
+        tk.Label(outer, text=_T("填写小说网站地址，生成提示词后复制给 AI："),
+                 bg=bg, fg=pal["fg"], anchor="w", font=("微软雅黑", 10)).pack(fill="x")
+        row = tk.Frame(outer, bg=bg)
+        row.pack(fill="x", pady=(P(6), P(8)))
+        url_var = tk.StringVar()
+        ent = RoundedEntry(row, textvariable=url_var, palette=pal, height=36,
+                           font=("微软雅黑", 10))
+        ent.pack(side="left", fill="x", expand=True)
+
+        text_wrap = tk.Frame(outer, bg=bg)
+        text_wrap.pack(fill="both", expand=True, pady=(0, P(8)))
+        prompt_box = tk.Text(
+            text_wrap, wrap="word", font=("微软雅黑", 10), bg=pal["field"], fg=pal["fg"],
+            insertbackground=pal["fg"], relief="solid", bd=1,
+            highlightthickness=1, highlightbackground=pal["field_border"],
+            highlightcolor=pal["accent"], padx=P(8), pady=P(8), height=18,
+        )
+        psb = ttk.Scrollbar(text_wrap, orient="vertical", command=prompt_box.yview)
+        prompt_box.configure(yscrollcommand=psb.set)
+        psb.pack(side="right", fill="y")
+        prompt_box.pack(side="left", fill="both", expand=True)
+
+        def generate():
+            url = url_var.get().strip()
+            if not url:
+                messagebox.showinfo(_T("提示"), _T("请先填写网站地址"), parent=top)
+                return
+            text = _build_ai_book_source_prompt(url)
+            prompt_box.configure(state="normal")
+            prompt_box.delete("1.0", "end")
+            prompt_box.insert("1.0", text)
+            prompt_box.configure(state="disabled")
+            try:
+                ent.focus_entry()
+            except Exception:
+                pass
+
+        def copy_prompt():
+            text = prompt_box.get("1.0", "end").strip()
+            if not text:
+                messagebox.showinfo(_T("提示"), _T("请先生成提示词"), parent=top)
+                return
+            try:
+                self.root.clipboard_clear()
+                self.root.clipboard_append(text)
+                self.root.update_idletasks()
+                messagebox.showinfo(_T("提示"), _T("提示词已复制，发给 AI 后把返回的 JSON 导入书源即可"), parent=top)
+            except Exception as e:
+                messagebox.showerror(_T("错误"), _T("复制失败：{e}").format(e=e), parent=top)
+
+        RoundButton(row, text=_T("生成提示词"), command=generate, kind="primary",
+                    height=36, padx=16, font=("微软雅黑", 10, "bold")).pack(side="left", padx=(P(8), 0))
+        bar = tk.Frame(outer, bg=bg)
+        bar.pack(fill="x")
+        RoundButton(bar, text=_T("复制提示词"), command=copy_prompt, height=32, padx=16,
+                    font=("微软雅黑", 10)).pack(side="left")
+        RoundButton(bar, text=_T("关闭"), command=top.destroy, height=32, padx=16,
+                    font=("微软雅黑", 10)).pack(side="right")
+        ent.entry.bind("<Return>", lambda e: generate())
+        try:
+            self._center_window(top)
+            ent.focus_entry()
         except Exception:
             pass
         return top

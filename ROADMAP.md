@@ -12,7 +12,8 @@
 - [x] **书籍元数据与封面**：`storage.py` 扩展 author/series/series_index/tags/rating/status/publisher/pubdate/isbn/language/cover 字段并归一化；`shelf_meta.py` 实现筛选排序、默认封面生成与首章插图/用户封面提取
 - [x] **编辑入口**：`book_meta_ui.py` 单本编辑与批量编辑（追加标签、系列、作者、状态），书架右键与工具条均可进入
 - [x] **Legado 书源**：`legado_rule.py` 规则引擎子集（默认语法、@css、@xpath、@json、`||`/`&&`/`%%`、`##` 替换）+ `book_source.py` 模型/持久化/搜索/详情/目录/正文/整本抓取；含 JS 或登录书源标记不支持
-- [x] **书源界面**：`book_source_ui.py` 书源管理、搜索、详情、整本抓取入书架；工作线程改 `queue.Queue` + 主线程轮询
+- [x] **书源界面**：`book_source_ui.py` 书源管理、搜索、详情、整本抓取入书架；工作线程改 `queue.Queue` + 主线程轮询；内置导入教程弹窗与「AI 生成书源」弹窗（填网站生成提示词，要求 AI 输出无 JS 的 Legado JSON 或说明 F12 提取 JS 解密逻辑的方法）
+- [x] **弹窗布局修复**：书源管理底部操作栏改 `side="bottom"` 先布局并加高默认尺寸，解决 150% 缩放下按钮被挤出窗口不可见
 - [x] **回归**：`tests/test_shelf_sources.py`、`tests/test_shelf_ui.py` 全绿；`test_gui.py`、`test_features.py` 与 v2.4.1/v2.4.2 相关 14 个测试脚本 EXIT=0
 - [x] **指南归档**：坑 88 记录 `_dpi.geometry` 参数写法、网格/列表选中同步与 Canvas 卡片坐标命中
 

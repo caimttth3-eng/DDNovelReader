@@ -16,6 +16,7 @@ os.environ["DOUBAO_NOVEL_DATA"] = TMP
 import tkinter as tk
 
 from novelreader.gui import NovelReaderApp
+from novelreader.book_source_ui import _build_ai_book_source_prompt
 
 FAIL = []
 
@@ -126,10 +127,60 @@ def main():
     check("批量编辑弹窗可打开", True)
 
     # 书源管理/搜索弹窗
+    def _walk(w):
+        out = [w]
+        try:
+            for c in w.winfo_children():
+                out.extend(_walk(c))
+        except Exception:
+            pass
+        return out
+
     top = app._open_book_source_manager()
     root.update_idletasks()
+    root.update()
     check("书源管理弹窗", top is not None and top.winfo_exists())
+    mgr_btns = [w._text for w in _walk(top) if hasattr(w, "_text") and hasattr(w, "invoke")]
+    check("管理弹窗按钮完整可见",
+          all(x in mgr_btns for x in ("导入文件", "从剪贴板导入", "启用/停用", "删除", "导入教程", "AI 生成书源")),
+          str(mgr_btns))
+    bar_btns = [w for w in _walk(top) if hasattr(w, "_text") and w._text == "AI 生成书源"]
+    check("管理弹窗按钮实际布局可见", bool(bar_btns) and bar_btns[0].winfo_ismapped() and bar_btns[0].winfo_height() > 0)
     top.destroy()
+
+    tut = app._open_book_source_tutorial()
+    root.update_idletasks()
+    root.update()
+    check("书源导入教程弹窗", tut is not None and tut.winfo_exists())
+    tut_text = " ".join(str(w.cget("text")) for w in _walk(tut) if isinstance(w, tk.Label))
+    check("教程含导入步骤与 AI 生成说明",
+          "导入文件" in tut_text and "从剪贴板导入" in tut_text and "AI 生成书源" in tut_text)
+    tut.destroy()
+
+    ai_top = app._open_book_source_ai()
+    root.update_idletasks()
+    root.update()
+    check("AI 生成书源弹窗", ai_top is not None and ai_top.winfo_exists())
+    entries = [w for w in _walk(ai_top) if isinstance(w, tk.Entry)]
+    ai_texts = [w for w in _walk(ai_top) if isinstance(w, tk.Text)]
+    ai_gen = [w for w in _walk(ai_top) if hasattr(w, "_text") and w._text == "生成提示词"]
+    if entries and ai_texts and ai_gen:
+        entries[0].delete(0, "end")
+        entries[0].insert(0, "www.example.com")
+        ai_gen[0].invoke()
+        root.update_idletasks()
+        ptxt = ai_texts[0].get("1.0", "end")
+        check("填写网站后输出 AI 提示词",
+              "https://www.example.com" in ptxt and "JSON 数组" in ptxt
+              and "@css:" in ptxt and "F12" in ptxt and "禁止使用 <js>" in ptxt)
+    else:
+        check("填写网站后输出 AI 提示词", False, "控件缺失")
+    ai_top.destroy()
+
+    p = _build_ai_book_source_prompt("novel.example.org")
+    check("AI 提示词含网址与支持规则",
+          "https://novel.example.org" in p and "ruleSearch" in p and "ruleContent" in p and "@xpath:" in p)
+
     top2 = app._open_book_source_search()
     root.update_idletasks()
     check("书源搜索弹窗", top2 is not None and top2.winfo_exists())
