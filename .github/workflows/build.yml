@@ -58,7 +58,7 @@ jobs:
         run: |
           clang -dynamiclib -O2 -o libchmlib.dylib chmlib_src/chm_lib.c chmlib_src/lzx.c -I chmlib_src
       - name: Build
-        run: python -m PyInstaller --noconfirm --clean --onedir --windowed --name DDNovelReader --collect-all tkinterdnd2 --collect-submodules pyttsx3 --add-binary "libchmlib.dylib:." novelreader/main.py
+        run: python -m PyInstaller --noconfirm --clean --onedir --windowed --name DDNovelReader --collect-all tkinterdnd2 --collect-submodules pyttsx3 --collect-submodules novelreader.i18n --add-binary "libchmlib.dylib:." novelreader/main.py
       - name: Package
         run: |
           ditto -c -k --sequesterRsrc --keepParent dist/DDNovelReader.app DDNovelReader-macOS.zip
@@ -88,7 +88,7 @@ jobs:
           python3 -m compileall -q novelreader
           python3 -c "import novelreader.tts_engine as t; assert t._IS_WINDOWS is False, 'Linux 应走 pygame'"
       - name: Build
-        run: python3 -m PyInstaller --noconfirm --clean --onefile --name DDNovelReader --collect-all tkinterdnd2 --collect-submodules pyttsx3 --add-binary "chmlib_libs/linux-x64/libchmlib.so:." novelreader/main.py
+        run: python3 -m PyInstaller --noconfirm --clean --onefile --name DDNovelReader --collect-all tkinterdnd2 --collect-submodules pyttsx3 --collect-submodules novelreader.i18n --add-binary "chmlib_libs/linux-x64/libchmlib.so:." novelreader/main.py
       - uses: actions/upload-artifact@v4
         with:
           name: DDNovelReader-Linux

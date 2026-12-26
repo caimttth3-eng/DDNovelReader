@@ -104,6 +104,9 @@ _hiddenimports = [
     'mobi',
     # epub 插图渲染（v2.3.0）：PIL 在渲染函数内惰性导入，显式收集防漏
     'PIL', 'PIL.Image', 'PIL.ImageTk',
+    # i18n 组件化后语言包按当前语言动态导入，显式收集 4 个语言模块
+    'novelreader.i18n.locales.zh_tw', 'novelreader.i18n.locales.en',
+    'novelreader.i18n.locales.ja', 'novelreader.i18n.locales.ko',
 ]
 
 # --- excludes：排除用不到的标准库/测试模块 ---
