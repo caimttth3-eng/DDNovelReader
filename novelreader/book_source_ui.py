@@ -5,6 +5,7 @@ import queue
 import re
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor, as_completed
 import tkinter as tk
 from tkinter import filedialog, messagebox, ttk
 
@@ -102,10 +103,10 @@ class BookSourceMixin:
         outer = tk.Frame(top, bg=bg)
         outer.pack(fill="both", expand=True, padx=P(14), pady=P(12))
         tip_text = _T(
-            "已内置 11 个可用书源，可直接点「书源搜索」使用。导入步骤：1. 取得 Legado（阅读）书源 JSON 文件或 JSON 文本；"
-            "2. 点「导入文件」选择 .json，或复制 JSON 后点「从剪贴板导入」；"
-            "3. 选中书源点「启用/停用」；4. 点「书源搜索」输入书名或作者，"
-            "选中结果查看详情并抓取整本。含 JS 或需登录的书源不支持。"
+            "已内置 11 个可用书源，可直接点「书源搜索」或「书源发现」使用。导入步骤：1. 取得 Legado（阅读）书源 JSON 文件、JSON 文本或分享链接；"
+            "2. 点「导入文件」「从网址导入」或复制 JSON 后点「从剪贴板导入」；"
+            "3. 选中书源点「启用/停用」，或点「检测可用」验证搜索链路；4. 点「书源搜索」输入书名或作者，"
+            "「书源发现」可按书源分类浏览。含 JS 或需登录的书源不支持。"
         )
         tip = tk.Label(outer, text=tip_text, bg=bg, fg=pal["muted"], font=("微软雅黑", 9),
                        anchor="w", justify="left", wraplength=P(800))
@@ -117,7 +118,9 @@ class BookSourceMixin:
         status_lbl.pack(side="bottom", fill="x", pady=(P(6), 0))
 
         bar = tk.Frame(outer, bg=bg)
-        bar.pack(side="bottom", fill="x", pady=(P(8), 0))
+        bar.pack(side="bottom", fill="x", pady=(P(6), 0))
+        bar2 = tk.Frame(outer, bg=bg)
+        bar2.pack(side="bottom", fill="x", pady=(P(6), 0))
 
         card = RoundedCard(outer, palette=pal, padx=10, pady=10)
         card.pack(fill="both", expand=True)
@@ -138,11 +141,15 @@ class BookSourceMixin:
         sb.pack(side="right", fill="y")
         tree.pack(side="left", fill="both", expand=True)
 
+        health = {}
+
         def refresh():
             tree.delete(*tree.get_children())
             for s in store.sources:
                 state = _T("启用") if s.enabled else _T("停用")
-                note = _T("可用") if s.supported else s.unsupported_reason
+                note = health.get(s.id)
+                if note is None:
+                    note = _T("可用") if s.supported else s.unsupported_reason
                 tree.insert("", "end", iid=str(s.id),
                             values=(state, s.name, s.group, s.url, note))
             avail = sum(1 for s in store.sources if s.supported)
@@ -210,20 +217,136 @@ class BookSourceMixin:
                 store.remove(int(sid))
             refresh()
 
-        RoundButton(bar, text=_T("导入文件"), command=import_file, height=32, padx=14,
+        def import_url():
+            dlg = tk.Toplevel(top)
+            dlg.title(_T("从网址导入书源"))
+            dlg.configure(bg=bg)
+            try:
+                dlg.transient(top)
+            except Exception:
+                pass
+            _dpi.geometry(dlg, "560x170")
+            box = tk.Frame(dlg, bg=bg)
+            box.pack(fill="both", expand=True, padx=P(14), pady=P(12))
+            tk.Label(box, text=_T("粘贴 Legado 书源 JSON 的网址（支持 raw.githubusercontent.com、网盘直链等）"),
+                     bg=bg, fg=pal["muted"], font=("微软雅黑", 9), anchor="w",
+                     justify="left", wraplength=P(520)).pack(fill="x", pady=(0, P(8)))
+            uvar = tk.StringVar()
+            uent = RoundedEntry(box, textvariable=uvar, palette=pal, height=34,
+                                font=("微软雅黑", 10))
+            uent.pack(fill="x")
+            svar = tk.StringVar(value="")
+            tk.Label(box, textvariable=svar, bg=bg, fg=pal["muted"],
+                     font=("微软雅黑", 9), anchor="w").pack(fill="x", pady=(P(6), 0))
+            row = tk.Frame(box, bg=bg)
+            row.pack(fill="x", pady=(P(8), 0))
+
+            def start():
+                url = uvar.get().strip()
+                if not url:
+                    messagebox.showinfo(_T("提示"), _T("请输入书源 JSON 网址"), parent=dlg)
+                    return
+                if "://" not in url:
+                    url = "https://" + url
+                svar.set(_T("正在下载…"))
+                q = queue.Queue()
+
+                def work():
+                    try:
+                        resp = BookSourceEngine().http.fetch(url, timeout=20)
+                        if not resp.ok:
+                            q.put(("err", _T("HTTP {s}").format(s=resp.status)))
+                        else:
+                            q.put(("ok", resp.text))
+                    except Exception as e:
+                        q.put(("err", str(e)[:100]))
+
+                def done(item):
+                    kind, payload = item
+                    if not dlg.winfo_exists():
+                        return
+                    if kind == "err":
+                        svar.set(_T("下载失败：{e}").format(e=payload))
+                        return
+                    dlg.destroy()
+                    import_text(payload)
+
+                threading.Thread(target=work, daemon=True).start()
+                self._bs_poll(dlg, q, done)
+
+            RoundButton(row, text=_T("导入"), command=start, kind="primary", height=32,
+                        padx=18, font=("微软雅黑", 10)).pack(side="left")
+            RoundButton(row, text=_T("取消"), command=dlg.destroy, height=32,
+                        padx=16, font=("微软雅黑", 10)).pack(side="right")
+            uent.entry.bind("<Return>", lambda e: start())
+            try:
+                self._center_window(dlg)
+                uent.focus_entry()
+            except Exception:
+                pass
+
+        def check_sources():
+            sel_ids = {int(x) for x in tree.selection() if str(x).isdigit()}
+            targets = [s for s in store.sources if (s.id in sel_ids if sel_ids else (s.enabled and s.supported))]
+            if not targets:
+                messagebox.showinfo(_T("提示"), _T("请先选择书源，或启用至少一个可用书源"), parent=top)
+                return
+            for s in targets:
+                health[s.id] = _T("检测中…")
+            refresh()
+            count_var.set(_T("正在检测 {n} 个书源…").format(n=len(targets)))
+            q = queue.Queue()
+
+            def check_one(s):
+                ok, cnt, msg = BookSourceEngine().check_source(s, timeout=8)
+                q.put(("health", s.id, ok, cnt, msg))
+
+            def work():
+                with ThreadPoolExecutor(max_workers=4) as ex:
+                    futs = [ex.submit(check_one, s) for s in targets]
+                    for fut in as_completed(futs):
+                        try:
+                            fut.result()
+                        except Exception:
+                            pass
+                q.put(("done", len(targets)))
+
+            def done_item(item):
+                if item[0] == "health":
+                    _, sid, ok, cnt, msg = item
+                    if ok:
+                        health[sid] = _T("可用({n})").format(n=cnt)
+                    else:
+                        health[sid] = _T("不可用：{m}").format(m=msg or "搜索无结果")
+                    refresh()
+                elif item[0] == "done":
+                    okn = sum(1 for s in targets if str(health.get(s.id, "")).startswith(_T("可用")))
+                    count_var.set(_T("检测完成：{ok} 个可用 / 共 {n} 个").format(ok=okn, n=len(targets)))
+
+            threading.Thread(target=work, daemon=True).start()
+            self._bs_poll(top, q, done_item)
+
+        bar2.pack(side="bottom", fill="x", pady=(P(6), 0))
+        RoundButton(bar, text=_T("导入文件"), command=import_file, height=32, padx=12,
                     font=("微软雅黑", 10)).pack(side="left")
-        RoundButton(bar, text=_T("从剪贴板导入"), command=import_clipboard, height=32, padx=14,
-                    font=("微软雅黑", 10)).pack(side="left", padx=(P(8), 0))
-        RoundButton(bar, text=_T("启用/停用"), command=toggle_selected, height=32, padx=14,
-                    font=("微软雅黑", 10)).pack(side="left", padx=(P(8), 0))
-        RoundButton(bar, text=_T("删除"), command=remove_selected, kind="danger", height=32, padx=14,
-                    font=("微软雅黑", 10)).pack(side="left", padx=(P(8), 0))
-        RoundButton(bar, text=_T("导入教程"), command=lambda: self._open_book_source_tutorial(top),
-                    height=32, padx=14, font=("微软雅黑", 10)).pack(side="left", padx=(P(8), 0))
-        RoundButton(bar, text=_T("AI 生成书源"), command=lambda: self._open_book_source_ai(top),
-                    height=32, padx=14, font=("微软雅黑", 10)).pack(side="left", padx=(P(8), 0))
+        RoundButton(bar, text=_T("从网址导入"), command=import_url, height=32, padx=12,
+                    font=("微软雅黑", 10)).pack(side="left", padx=(P(6), 0))
+        RoundButton(bar, text=_T("从剪贴板导入"), command=import_clipboard, height=32, padx=12,
+                    font=("微软雅黑", 10)).pack(side="left", padx=(P(6), 0))
+        RoundButton(bar, text=_T("检测可用"), command=check_sources, height=32, padx=12,
+                    font=("微软雅黑", 10)).pack(side="left", padx=(P(6), 0))
         RoundButton(bar, text=_T("关闭"), command=top.destroy, height=32, padx=16,
                     font=("微软雅黑", 10)).pack(side="right")
+        RoundButton(bar2, text=_T("启用/停用"), command=toggle_selected, height=32, padx=12,
+                    font=("微软雅黑", 10)).pack(side="left")
+        RoundButton(bar2, text=_T("删除"), command=remove_selected, kind="danger", height=32, padx=12,
+                    font=("微软雅黑", 10)).pack(side="left", padx=(P(6), 0))
+        RoundButton(bar2, text=_T("导入教程"), command=lambda: self._open_book_source_tutorial(top),
+                    height=32, padx=12, font=("微软雅黑", 10)).pack(side="left", padx=(P(6), 0))
+        RoundButton(bar2, text=_T("AI 生成书源"), command=lambda: self._open_book_source_ai(top),
+                    height=32, padx=12, font=("微软雅黑", 10)).pack(side="left", padx=(P(6), 0))
+        RoundButton(bar2, text=_T("书源搜索"), command=lambda: self._open_book_source_search(top),
+                    height=32, padx=12, font=("微软雅黑", 10)).pack(side="left", padx=(P(6), 0))
         refresh()
         try:
             self._center_window(top)
@@ -506,6 +629,9 @@ class BookSourceMixin:
         btn_bar.pack(fill="x", pady=(P(8), 0))
         RoundButton(btn_bar, text=_T("查看详情/抓取"), command=open_selected, height=32, padx=14,
                     font=("微软雅黑", 10)).pack(side="left")
+        RoundButton(btn_bar, text=_T("书源发现"),
+                    command=lambda: self._open_book_source_explore(top),
+                    height=32, padx=14, font=("微软雅黑", 10)).pack(side="left", padx=(P(8), 0))
         RoundButton(btn_bar, text=_T("书源管理"),
                     command=lambda: (self._open_book_source_manager(top), top.after(200, update_source_info)),
                     height=32, padx=14, font=("微软雅黑", 10)).pack(side="left", padx=(P(8), 0))
@@ -518,6 +644,172 @@ class BookSourceMixin:
         try:
             self._center_window(top)
             ent.focus_entry()
+        except Exception:
+            pass
+        return top
+
+    # ------------------------------------------------------------ 发现页 / 分类浏览
+    def _open_book_source_explore(self, parent=None):
+        store = self._bs_store()
+        store.load(force=True)
+        _, pal = resolve_palette(self.settings.get("ui_theme", ""))
+        bg = pal["bg"]
+        top = tk.Toplevel(parent or self.root)
+        top.title(_T("书源发现"))
+        top.configure(bg=bg)
+        try:
+            top.transient(parent or self.root)
+        except Exception:
+            pass
+        P = lambda v: _dpi.px(top, v)
+        _dpi.geometry(top, "920x620")
+        top.minsize(_dpi.minsize(top, 720, 460))
+
+        outer = tk.Frame(top, bg=bg)
+        outer.pack(fill="both", expand=True, padx=P(14), pady=P(12))
+        info_var = tk.StringVar(value="")
+        info_lbl = tk.Label(outer, textvariable=info_var, bg=bg, fg=pal["muted"],
+                            font=("微软雅黑", 9), anchor="w")
+        info_lbl.pack(side="bottom", fill="x", pady=(P(6), 0))
+        btn_bar = tk.Frame(outer, bg=bg)
+        btn_bar.pack(side="bottom", fill="x", pady=(P(8), 0))
+
+        main = tk.Frame(outer, bg=bg)
+        main.pack(fill="both", expand=True)
+
+        left_card = RoundedCard(main, palette=pal, padx=8, pady=8)
+        left_card.pack(side="left", fill="y")
+        cat_tree = ttk.Treeview(left_card.body, show="tree", selectmode="browse", height=18)
+        cat_sb = ttk.Scrollbar(left_card.body, orient="vertical", command=cat_tree.yview)
+        cat_tree.configure(yscrollcommand=cat_sb.set)
+        cat_sb.pack(side="right", fill="y")
+        cat_tree.pack(side="left", fill="both", expand=True)
+        try:
+            cat_tree.column("#0", width=_dpi.px(top, 220), minwidth=_dpi.px(top, 160))
+        except Exception:
+            pass
+
+        right_card = RoundedCard(main, palette=pal, padx=8, pady=8)
+        right_card.pack(side="left", fill="both", expand=True, padx=(P(10), 0))
+        cols = ("name", "author", "last", "kind")
+        tree = ttk.Treeview(right_card.body, columns=cols, show="headings", selectmode="browse", height=18)
+        for c, text, w, anchor in (
+            ("name", _T("书名"), 190, "w"),
+            ("author", _T("作者"), 110, "w"),
+            ("last", _T("最新章节"), 200, "w"),
+            ("kind", _T("分类/状态"), 100, "w"),
+        ):
+            tree.heading(c, text=text)
+            tree.column(c, width=_dpi.px(top, w), anchor=anchor, stretch=(c == "name"))
+        rsb = ttk.Scrollbar(right_card.body, orient="vertical", command=tree.yview)
+        tree.configure(yscrollcommand=rsb.set)
+        rsb.pack(side="right", fill="y")
+        tree.pack(side="left", fill="both", expand=True)
+
+        state = {"results": [], "searching": False, "token": 0}
+        cat_map = {}
+        source_count = 0
+        for s in store.enabled_sources:
+            if not s.supported:
+                continue
+            try:
+                cats = s.explore_categories()
+            except Exception:
+                cats = []
+            if not cats:
+                continue
+            source_count += 1
+            pid = "s%d" % s.id
+            cat_tree.insert("", "end", iid=pid, text=s.name, open=False)
+            for idx, (cname, curl) in enumerate(cats):
+                cid = "%s|c%d" % (pid, idx)
+                cat_tree.insert(pid, "end", iid=cid, text=cname)
+                cat_map[cid] = (s, curl)
+
+        def update_info(msg=None):
+            if msg:
+                info_var.set(msg)
+            else:
+                info_var.set(_T("已加载 {n} 个支持分类浏览的书源").format(n=source_count))
+
+        def browse():
+            if state["searching"]:
+                return
+            sel = cat_tree.selection()
+            if not sel:
+                messagebox.showinfo(_T("提示"), _T("请先选择左侧的书源分类"), parent=top)
+                return
+            cid = sel[0]
+            if cid not in cat_map:
+                children = cat_tree.get_children(cid)
+                if not children:
+                    messagebox.showinfo(_T("提示"), _T("请选择具体分类"), parent=top)
+                    return
+                cid = children[0]
+                cat_tree.selection_set(cid)
+            source, curl = cat_map[cid]
+            state["searching"] = True
+            state["token"] += 1
+            tok = state["token"]
+            tree.delete(*tree.get_children())
+            update_info(_T("正在加载「{s}」分类内容…").format(s=source.name))
+            q = queue.Queue()
+
+            def work():
+                try:
+                    res = BookSourceEngine().explore(source, curl)
+                    q.put(("done", tok, res, ""))
+                except Exception as e:
+                    q.put(("done", tok, [], str(e)[:100]))
+
+            def on_item(item):
+                _, t, results, err = item
+                if t != state["token"] or not top.winfo_exists():
+                    return
+                state["searching"] = False
+                state["results"] = results
+                for i, r in enumerate(results):
+                    tree.insert("", "end", iid="r%d" % i,
+                                values=(r.name, r.author, r.last_chapter, r.kind))
+                if results:
+                    update_info(_T("分类浏览：找到 {m} 本").format(m=len(results)))
+                elif err:
+                    update_info(_T("加载失败：{e}").format(e=err))
+                else:
+                    update_info(_T("该分类没有解析到书籍"))
+
+            threading.Thread(target=work, daemon=True).start()
+            self._bs_poll(top, q, on_item)
+
+        def open_selected():
+            sel = tree.selection()
+            if not sel:
+                messagebox.showinfo(_T("提示"), _T("请先选择一本书"), parent=top)
+                return
+            try:
+                idx = int(sel[0][1:])
+                res = state["results"][idx]
+            except Exception:
+                return
+            src = next((s for s in store.sources if s.id == res.source_id), None)
+            if not src:
+                messagebox.showinfo(_T("提示"), _T("找不到对应书源"), parent=top)
+                return
+            self._bs_open_detail(top, src, res, pal)
+
+        RoundButton(btn_bar, text=_T("浏览选中分类"), command=browse, kind="primary", height=32,
+                    padx=14, font=("微软雅黑", 10)).pack(side="left")
+        RoundButton(btn_bar, text=_T("查看详情/抓取"), command=open_selected, height=32, padx=14,
+                    font=("微软雅黑", 10)).pack(side="left", padx=(P(8), 0))
+        RoundButton(btn_bar, text=_T("关闭"), command=top.destroy, height=32, padx=16,
+                    font=("微软雅黑", 10)).pack(side="right")
+        cat_tree.bind("<Double-Button-1>", lambda e: browse())
+        tree.bind("<Double-Button-1>", lambda e: open_selected())
+        update_info()
+        if source_count == 0:
+            update_info(_T("没有可静态解析的发现页书源（分类由 JS 生成或未配置）"))
+        try:
+            self._center_window(top)
         except Exception:
             pass
         return top

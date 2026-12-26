@@ -16,7 +16,9 @@
 - [x] **弹窗布局修复**：书源管理底部操作栏改 `side="bottom"` 先布局并加高默认尺寸，解决 150% 缩放下按钮被挤出窗口不可见
 - [x] **内置可用书源**：`novelreader/default_book_sources.py` 随程序内置 11 个来自 `luanmuc/legado-book-sources` 的 Legado 书源（笔趣阁6/14/18、玄幻阁书1、不爱小说、东滩小说、乐库小说2、书海阁子1、八月文学、去读书书2、九五小说2），三本书实测搜索/详情/目录/正文全链路通过；首次运行自动写入 `book_sources.json` 并默认启用，用户清空后不再回填
 - [x] **书源引擎多行 searchUrl 修复**：不再只取第一行，能正确解析跨行 JSON 选项中的 POST/body/headers，并补充动态模板/JS 检测（含 `ruleBookInfo`）
-- [x] **回归**：`tests/test_shelf_sources.py`、`tests/test_shelf_ui.py` 全绿；`test_gui.py`、`test_features.py` 与 v2.4.1/v2.4.2 相关 14 个测试脚本 EXIT=0
+- [x] **书源发现/分类浏览**：`BookSource.explore_categories()` 解析 `exploreUrl` 的 JSON 数组与 `分类::url` 文本（支持 `{{page}}` / 简单页码表达式），`BookSourceEngine.explore()` 按 `ruleExplore`（缺省回退 `ruleSearch`）抓分类页；书源搜索弹窗新增「书源发现」按钮，左侧按书源列分类、右侧展示书籍并可双击进入详情/抓取；内置源中 4 个可静态解析发现页，3 个实测出书
+- [x] **书源导入与检测增强**：书源管理新增「从网址导入」（后台拉取书源 JSON）与「检测可用」（4 线程并发跑搜索链路并在列表标出可用数/失败原因）；底部按钮改为两行布局，避免新增入口在 150% 缩放下被挤出窗口
+- [x] **回归**：`tests/test_shelf_sources.py`（新增发现页解析/分类抓取/书源检测断言）、`tests/test_shelf_ui.py`（新增管理弹窗两行按钮、书源发现入口/分类加载断言）全绿
 - [x] **指南归档**：坑 88 记录 `_dpi.geometry` 参数写法、网格/列表选中同步与 Canvas 卡片坐标命中
 
 ### v2.4.2（2026-12-26 归档）：修复整本缓存偶发网络失败后卡住、点继续无效

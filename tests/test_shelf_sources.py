@@ -212,6 +212,39 @@ def main():
     check("多行 searchUrl 选项解析为 POST", method == "POST" and not unsup
           and body == "searchkey=%E8%AF%A1%20%E7%A7%98&page=2", f"{method}/{body}")
 
+    print("== 发现页/分类浏览/检测 ==")
+    ex = json.loads(json.dumps(SOURCE_JSON[0]))
+    ex["exploreUrl"] = json.dumps([
+        {"title": "玄幻", "url": "/sort/1/{{page}}.html"},
+        {"title": "科幻", "url": "/sort/2/{{page}}.html"},
+    ], ensure_ascii=False)
+    s_ex = BookSource.from_json(ex, 98)
+    cats = s_ex.explore_categories()
+    check("exploreUrl JSON 解析分类", len(cats) == 2 and cats[0][0] == "玄幻"
+          and cats[0][1] == "http://t.local/sort/1/1.html", str(cats))
+    ex2 = json.loads(json.dumps(SOURCE_JSON[0]))
+    ex2["exploreUrl"] = "玄幻::/sort/1/{{page}}.html\n科幻::{{(page-1)*20}}/sort2.html"
+    cats2 = BookSource.from_json(ex2, 97).explore_categories()
+    check("exploreUrl 文本与页码表达式解析", len(cats2) == 2
+          and cats2[1][1] == "http://t.local/0/sort2.html", str(cats2))
+    ex3 = json.loads(json.dumps(SOURCE_JSON[0]))
+    ex3["exploreUrl"] = "@js:sort=[]"
+    check("JS 动态发现页静态解析返回空", BookSource.from_json(ex3, 96).explore_categories() == [])
+    ex_page = """<html><body>
+    <div class="item"><a href="/book/9"><span class="name">分类书</span></a>
+    <span class="author">作者乙</span><span class="kind">玄幻</span>
+    <span class="last">第九章</span></div></body></html>"""
+    eng_ex = BookSourceEngine(http=FakeHTTP({"http://t.local/sort/1/1.html": ex_page}))
+    ex_res = eng_ex.explore(s_ex, cats[0][1])
+    check("分类页抓取书籍", len(ex_res) == 1 and ex_res[0].name == "分类书"
+          and ex_res[0].book_url == "http://t.local/book/9", str([vars(r) for r in ex_res]))
+    check("书源检测可用", eng_ex.check_source(s_ex, "星火")[0] is False)  # FakeHTTP 未提供搜索页
+    eng_ok = BookSourceEngine(http=FakeHTTP({
+        "http://t.local/search?q=%E6%98%9F%E7%81%AB": SEARCH_HTML,
+    }))
+    ok, cnt, msg = eng_ok.check_source(s_ex, "星火")
+    check("书源检测返回结果数", ok and cnt == 2, f"{ok}/{cnt}/{msg}")
+
     print("== 书架元数据/筛选/封面 ==")
     meta = {"title": "星火", "author": "作者甲", "series": "银河", "series_index": 2,
             "tags": ["科幻", "测试"], "publisher": "某社", "progress": {"percent": 12.0}}

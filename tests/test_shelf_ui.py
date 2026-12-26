@@ -14,6 +14,7 @@ TMP = tempfile.mkdtemp(prefix="novel_shelf_ui_test_")
 os.environ["DOUBAO_NOVEL_DATA"] = TMP
 
 import tkinter as tk
+from tkinter import ttk
 
 from novelreader.gui import NovelReaderApp
 from novelreader.book_source_ui import _build_ai_book_source_prompt
@@ -142,10 +143,12 @@ def main():
     check("书源管理弹窗", top is not None and top.winfo_exists())
     mgr_btns = [w._text for w in _walk(top) if hasattr(w, "_text") and hasattr(w, "invoke")]
     check("管理弹窗按钮完整可见",
-          all(x in mgr_btns for x in ("导入文件", "从剪贴板导入", "启用/停用", "删除", "导入教程", "AI 生成书源")),
+          all(x in mgr_btns for x in ("导入文件", "从网址导入", "从剪贴板导入", "检测可用",
+                                      "启用/停用", "删除", "导入教程", "AI 生成书源", "书源搜索")),
           str(mgr_btns))
-    bar_btns = [w for w in _walk(top) if hasattr(w, "_text") and w._text == "AI 生成书源"]
-    check("管理弹窗按钮实际布局可见", bool(bar_btns) and bar_btns[0].winfo_ismapped() and bar_btns[0].winfo_height() > 0)
+    bar_btns = [w for w in _walk(top) if hasattr(w, "_text") and w._text in ("AI 生成书源", "检测可用", "书源搜索")]
+    check("管理弹窗两行按钮实际布局可见",
+          len(bar_btns) >= 3 and all(b.winfo_ismapped() and b.winfo_height() > 0 for b in bar_btns))
     top.destroy()
 
     tut = app._open_book_source_tutorial()
@@ -184,7 +187,24 @@ def main():
     top2 = app._open_book_source_search()
     root.update_idletasks()
     check("书源搜索弹窗", top2 is not None and top2.winfo_exists())
+    search_btns = [w._text for w in _walk(top2) if hasattr(w, "_text") and hasattr(w, "invoke")]
+    check("书源搜索含书源发现入口", "书源发现" in search_btns, str(search_btns))
     top2.destroy()
+    # 等前面元数据弹窗的自动关闭 after 定时器先跑完，避免误关后续弹窗
+    time.sleep(0.45)
+    root.update()
+
+    ex_top = app._open_book_source_explore()
+    root.update_idletasks()
+    root.update()
+    check("书源发现弹窗", ex_top is not None and ex_top.winfo_exists(),
+          f"top={ex_top!r} walk={len(_walk(ex_top)) if ex_top is not None else -1}")
+    ex_trees = [w for w in _walk(ex_top) if isinstance(w, ttk.Treeview)]
+    cat_roots = ex_trees[0].get_children("") if ex_trees else ()
+    check("书源发现加载内置源分类", len(cat_roots) >= 3, str(cat_roots))
+    ex_btns = [w._text for w in _walk(ex_top) if hasattr(w, "_text") and hasattr(w, "invoke")]
+    check("书源发现按钮完整", all(x in ex_btns for x in ("浏览选中分类", "查看详情/抓取")), str(ex_btns))
+    ex_top.destroy()
 
     # 线程队列轮询（替代工作线程 root.after）
     frame = tk.Frame(root)

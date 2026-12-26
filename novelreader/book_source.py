@@ -51,7 +51,7 @@ class BookSource:
 
     def __init__(self, id, name, url, group, type, enabled, search_url,
                  search_rule, book_info_rule, toc_rule, content_rule,
-                 header, raw, unsupported_reason=""):
+                 header, raw, unsupported_reason="", explore_rule=None):
         self.id = int(id)
         self.name = name
         self.url = url
@@ -63,6 +63,7 @@ class BookSource:
         self.book_info_rule = book_info_rule
         self.toc_rule = toc_rule
         self.content_rule = content_rule
+        self.explore_rule = explore_rule or {}
         self.header = header
         self.raw = raw
         self.unsupported_reason = unsupported_reason
@@ -176,6 +177,69 @@ class BookSource:
     def rule_content_replace(self):
         return self._content("replaceRegex")
 
+    @property
+    def explore_url(self):
+        return _as_str(self.raw.get("exploreUrl")).strip()
+
+    def explore_categories(self):
+        """解析 Legado exploreUrl，返回 [(分类名, 绝对URL)]。
+
+        支持 JSON 数组（title/name + url）和 `分类名::url` 多行文本；
+        含 @js 的动态发现页无法静态解析，返回空列表。
+        """
+        raw = self.explore_url
+        if not raw or self._UNSUPPORTED_JS.search(raw):
+            return []
+        items = []
+        text = raw.strip()
+        if text.startswith("["):
+            try:
+                data = json.loads(text)
+                if isinstance(data, list):
+                    for item in data:
+                        if not isinstance(item, dict):
+                            continue
+                        name = _as_str(item.get("title") or item.get("name")).strip()
+                        link = _as_str(item.get("url")).strip()
+                        if name and link and not link.startswith("#"):
+                            items.append((name, link))
+            except Exception:
+                items = []
+        else:
+            for line in text.splitlines():
+                line = line.strip()
+                if not line or "::" not in line:
+                    continue
+                name, link = line.split("::", 1)
+                name, link = name.strip(), link.strip()
+                if name and link:
+                    items.append((name, link))
+        out = []
+        seen = set()
+        for name, link in items:
+            link = link.replace("{{page}}", "1")
+            full = urljoin(self.url.rstrip("/") + "/", link)
+            full = self._resolve_explore_template(full)
+            if full in seen:
+                continue
+            seen.add(full)
+            out.append((name, full))
+        return out
+
+    def _resolve_explore_template(self, url):
+        # Legado 发现页常带 `{{(page-1)*20}}` 一类页码表达式，第一页统一按 0 展开
+        def _repl(m):
+            expr = m.group(1).replace("page", "1")
+            if re.fullmatch(r"[\d\s+\-*/()]+", expr):
+                try:
+                    return str(int(eval(expr, {"__builtins__": {}}, {})))
+                except Exception:
+                    return "0"
+            return m.group(0)
+
+        url = re.sub(r"\{\{([^{}]+)\}\}", _repl, url)
+        return url.replace("{{page}}", "1")
+
     def to_json(self):
         m = dict(self.raw)
         m["_id"] = self.id
@@ -195,6 +259,7 @@ class BookSource:
         book_info_rule = _as_map(raw.get("ruleBookInfo"))
         toc_rule = _as_map(raw.get("ruleToc"))
         content_rule = _as_map(raw.get("ruleContent"))
+        explore_rule = _as_map(raw.get("ruleExplore"))
         enabled = raw.get("enabled")
         if isinstance(enabled, bool):
             en = enabled
@@ -212,6 +277,7 @@ class BookSource:
             book_info_rule=book_info_rule,
             toc_rule=toc_rule,
             content_rule=content_rule,
+            explore_rule=explore_rule,
             header=_parse_header(raw.get("header")),
             raw=raw,
         )
@@ -626,6 +692,87 @@ class BookSourceEngine:
                 book_url, cover,
             ))
         return out
+
+    def explore(self, source, category_url):
+        """抓取发现页/分类列表，返回 SourceSearchResult 列表。"""
+        if not source.supported or not category_url:
+            return []
+        rule_map = dict(source.search_rule or {})
+        if str((source.explore_rule or {}).get("bookList") or "").strip():
+            rule_map = dict(source.explore_rule)
+        all_rules = "\n".join("" if v is None else str(v) for v in rule_map.values())
+        if BookSource._UNSUPPORTED_JS.search(all_rules):
+            return []
+        resp = self.http.fetch(category_url, headers=source.header)
+        if not resp.ok:
+            raise RuntimeError("HTTP %s" % resp.status)
+        root = self._root_of(resp.text, None)
+        list_rule = str(rule_map.get("bookList") or "").strip()
+        if not list_rule:
+            return []
+        items = rule_list(root, list_rule, base_url=resp.url)
+        out, seen = [], set()
+
+        def pick(item, key):
+            rule = str(rule_map.get(key) or "").strip()
+            if not rule:
+                return ""
+            return (rule_str(item, rule, base_url=resp.url) or "").strip()
+
+        for item in items:
+            node = item if hasattr(item, "tag") else None
+            name = pick(item, "name")
+            if not name and node is not None:
+                name = "".join(node.itertext()).strip()
+            if not name:
+                continue
+            author = pick(item, "author")
+            kind = pick(item, "kind")
+            intro = pick(item, "intro")
+            last = pick(item, "lastChapter")
+            book_url = pick(item, "bookUrl")
+            if not book_url and node is not None:
+                book_url = node.get("href") or ""
+                if not book_url:
+                    a = node.xpath(".//a[@href]")
+                    if a:
+                        book_url = a[0].get("href") or ""
+            book_url = self._resolve(resp.url, book_url)
+            if not book_url:
+                continue
+            cover = pick(item, "coverUrl")
+            if cover:
+                cover = self._resolve(resp.url, cover)
+            dedup = "%s|%s|%s" % (name, author, book_url)
+            if dedup in seen:
+                continue
+            seen.add(dedup)
+            out.append(SourceSearchResult(
+                source.id, source.name, name, author, kind, intro, last,
+                book_url, cover,
+            ))
+        return out
+
+    def check_source(self, source, keyword="诡秘之主", timeout=8):
+        """快速检测书源搜索是否可用，返回 (是否可用, 结果数, 说明)。"""
+        if not source.supported:
+            return False, 0, source.unsupported_reason or "不支持"
+        had_timeout = hasattr(self.http, "timeout")
+        old_timeout = getattr(self.http, "timeout", None)
+        try:
+            try:
+                self.http.timeout = timeout
+            except Exception:
+                pass
+            items = self.search(source, keyword or "诡秘之主", 1)
+            if items:
+                return True, len(items), ""
+            return False, 0, "搜索无结果"
+        except Exception as e:
+            return False, 0, str(e)[:80]
+        finally:
+            if had_timeout:
+                self.http.timeout = old_timeout
 
     def book_info(self, source, book_url, fallback=None):
         info = SourceBookInfo(
