@@ -287,6 +287,10 @@ def _voice_cache_dir(voice, is_external=False, pron_version=""):
     return f"{base}~p{ver}" if ver else base
 
 
+EDGE_SYNTH_TIMEOUT = 15.0   # 单句 Edge 合成硬超时（秒），网络卡死时不能无限占住线程预算
+EDGE_ACQUIRE_TIMEOUT = 18.0  # 直读现场合成等待共享线程预算的上限（秒）
+
+
 def synth_audio(text, voice, rate=200):
     """用 Edge 神经语音把一句文本合成为 MP3 字节（独立事件循环，线程安全）。
 
@@ -320,13 +324,18 @@ def synth_audio(text, voice, rate=200):
 
     loop = asyncio.new_event_loop()
     try:
+        # 关键：给每次网络合成套硬超时。edge-tts 底层连接卡住不返回时，
+        # 若这里无限等下去，会一直占着共享线程预算，最终拖死全部朗读（只能重启）。
+        async def _gen_timed(boundary):
+            return await asyncio.wait_for(_gen(boundary), timeout=EDGE_SYNTH_TIMEOUT)
+
         try:
-            loop.run_until_complete(_gen(True))
+            loop.run_until_complete(_gen_timed(True))
         except Exception:
             # 拿不到词边界时（极短句/纯标点/服务端抖动）库会抛错；音频已收到的照用，
             # 音频没收到就退回"只要句子边界"再合成一次，保证朗读不出问题。
             if not buf:
-                loop.run_until_complete(_gen(False))
+                loop.run_until_complete(_gen_timed(False))
     finally:
         loop.close()
     return bytes(buf), collector.finish()
@@ -621,7 +630,8 @@ class _SynthBudget:
             self._total = n
             self._cond.notify_all()
 
-    def acquire(self, high=False, stop_evt=None, pause_evt=None):
+    def acquire(self, high=False, stop_evt=None, pause_evt=None, timeout=None, cancel_cb=None):
+        deadline = None if timeout is None else time.monotonic() + max(0.0, float(timeout))
         with self._cond:
             if high:
                 self._waiting_high += 1
@@ -631,9 +641,17 @@ class _SynthBudget:
                         return False
                     if pause_evt is not None and not pause_evt.is_set():
                         return False
+                    if cancel_cb is not None:
+                        try:
+                            if cancel_cb():
+                                return False
+                        except Exception:
+                            pass
                     if self._active < self._total and (high or self._waiting_high == 0):
                         self._active += 1
                         return True
+                    if deadline is not None and time.monotonic() >= deadline:
+                        return False
                     self._cond.wait(0.1)
             finally:
                 if high:
@@ -691,10 +709,19 @@ class _EdgePrefetch:
         self._written_off = start_off   # 生产者已推进到的位置
         self._written_ci = ci
         self._stopped = threading.Event()
+        self._finished = threading.Event()
         threading.Thread(target=self._run, daemon=True).start()
 
     def stopped(self):
         return self._stopped.is_set()
+
+    def finished(self):
+        """预取线程是否已经自然结束（读完后续内容或失败退出）。"""
+        return self._finished.is_set()
+
+    def exhausted(self):
+        """已关闭，或线程已结束且队列取空：播放侧应立刻重建，不再白等 8 秒。"""
+        return self._stopped.is_set() or (self._finished.is_set() and self._queue.empty())
 
     def _iter_sentences(self):
         """按顺序产出 (ci, start, nxt, text)，章节取完自动跨到下一章。"""
@@ -808,6 +835,8 @@ class _EdgePrefetch:
                         continue
         except Exception:
             pass
+        finally:
+            self._finished.set()
 
     def get(self, timeout=None):
         """取一句已预取的音频，返回 (text, audio, 句起点, 句终点, 章节)；超时返回 None。"""
@@ -3085,7 +3114,7 @@ class SpeechController:
             at_head = cl_off is None or (pf.consumed_ci, pf.consumed_off) == (ci, cl_off)
             item = pf.get(timeout=0.05 if at_head else 0)
             if item is None:
-                if pf.stopped():
+                if pf.stopped() or pf.finished():
                     return None, None, True
                 if not at_head:
                     return None, None, True      # 队列里没有目标句 → 重建比干等更快
@@ -3133,7 +3162,7 @@ class SpeechController:
                 audio = None
         else:
             pf = self._edge_prefetch
-            if pf is not None and pf.stopped():
+            if pf is not None and (pf.exhausted() if hasattr(pf, "exhausted") else pf.stopped()):
                 self._edge_prefetch = None
                 pf = None
             if pf is not None:
@@ -3161,22 +3190,33 @@ class SpeechController:
                         old.close()
                     except Exception:
                         pass
-                bid = str(getattr(self, "_play_book_id", None) or self._book_id or "book")
-                synth_cb = lambda t, c_i, o: self._synth_for_book(bid, t, c_i, o)
-                self._edge_prefetch = _EdgePrefetch(
-                    synth_cb, chapters, ci, content, next_off,
-                    _EdgePrefetch.MAX_AHEAD,
-                    cache_fn=self._prefetch_cached_audio,
-                    budget=self._synth_budget,
+                    if self._edge_prefetch is old:
+                        self._edge_prefetch = None
+                # 先带超时/会话取消拿到自己的名额，再启动后续预取：
+                # 1) 预取不会把总预算抢光让当前句干等；
+                # 2) 网络卡死占满预算时最多等 EDGE_ACQUIRE_TIMEOUT 就回退系统语音，
+                #    绝不会像旧版那样无限阻塞、重选段落也无效、只能重启。
+                acquired = self._synth_budget.acquire(
+                    high=True,
+                    timeout=EDGE_ACQUIRE_TIMEOUT,
+                    cancel_cb=lambda: self._should_stop(gen),
                 )
-                try:
-                    self._synth_budget.acquire(high=True)
+                if acquired:
                     try:
-                        audio, words = self._edge_synthesize(speech_text or text)
+                        bid = str(getattr(self, "_play_book_id", None) or self._book_id or "book")
+                        synth_cb = lambda t, c_i, o: self._synth_for_book(bid, t, c_i, o)
+                        self._edge_prefetch = _EdgePrefetch(
+                            synth_cb, chapters, ci, content, next_off,
+                            _EdgePrefetch.MAX_AHEAD,
+                            cache_fn=self._prefetch_cached_audio,
+                            budget=self._synth_budget,
+                        )
+                        try:
+                            audio, words = self._edge_synthesize(speech_text or text)
+                        except Exception:
+                            audio = None
                     finally:
                         self._synth_budget.release()
-                except Exception:
-                    audio = None
         if audio:
             return self._speak_edge_play(audio, gen, words, start_event=start_event)
         # 联网失败：回退系统语音（仅提示一次）
