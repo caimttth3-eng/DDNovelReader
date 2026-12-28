@@ -289,6 +289,7 @@ def _voice_cache_dir(voice, is_external=False, pron_version=""):
 
 EDGE_SYNTH_TIMEOUT = 15.0   # 单句 Edge 合成硬超时（秒），网络卡死时不能无限占住线程预算
 EDGE_ACQUIRE_TIMEOUT = 18.0  # 直读现场合成等待共享线程预算的上限（秒）
+EDGE_CACHE_WAIT_TIMEOUT = 6.0  # 直读未命中磁盘缓存时，等整本缓存写出当前句的上限（秒）
 
 
 def synth_audio(text, voice, rate=200):
@@ -296,6 +297,11 @@ def synth_audio(text, voice, rate=200):
 
     返回 `(audio_bytes, words)`：words 是逐词高亮用的时间轴（SpeechWord 列表），
     来自 Edge 的 WordBoundary 元数据；拿不到元数据时为空列表（不影响朗读）。
+
+    超时/断流处理（2026-12-28）：每次尝试都套 EDGE_SYNTH_TIMEOUT 硬超时，且超时/中途
+    抛错时**丢弃已收到的半截音频**——截断的 MP3 播不出来，会让播放报错并打断整条
+    朗读。硬超时不再紧接着重试（否则一次合成占住预算两倍时长）；其它异常（拿不到
+    词边界等）才退回不带词边界的再合成一次。
     """
     import asyncio  # 惰性导入：只有 Edge 朗读真正出声时才需要（启动路径不需要事件循环）
 
@@ -303,42 +309,58 @@ def synth_audio(text, voice, rate=200):
     if mod is None:
         raise RuntimeError("edge-tts 未安装")
     rate_adj = int((max(50, min(400, int(rate))) - 200) / 2)
-    buf = bytearray()
-    collector = SpeechWordCollector(text)
 
-    async def _gen(boundary):
-        kw = {"rate": f"{rate_adj:+d}%"}
-        if boundary:
-            # 关键：edge-tts 7.x 默认只给句子边界，要词级时间戳必须显式指定
-            kw["boundary"] = "WordBoundary"
-        c = mod.Communicate(text, voice, **kw)
-        async for chunk in c.stream():
-            if chunk["type"] == "audio":
-                buf.extend(chunk["data"])
-            else:
-                # WordBoundary：逐词高亮的时间戳（100ns 单位），失败不影响音频
-                try:
-                    collector.add_edge_chunk(chunk)
-                except Exception:
-                    pass
+    class _SynthTimeout(Exception):
+        pass
 
-    loop = asyncio.new_event_loop()
-    try:
-        # 关键：给每次网络合成套硬超时。edge-tts 底层连接卡住不返回时，
-        # 若这里无限等下去，会一直占着共享线程预算，最终拖死全部朗读（只能重启）。
-        async def _gen_timed(boundary):
-            return await asyncio.wait_for(_gen(boundary), timeout=EDGE_SYNTH_TIMEOUT)
+    def _attempt(boundary):
+        buf = bytearray()
+        collector = SpeechWordCollector(text)
 
+        async def _gen():
+            kw = {"rate": f"{rate_adj:+d}%"}
+            if boundary:
+                # 关键：edge-tts 7.x 默认只给句子边界，要词级时间戳必须显式指定
+                kw["boundary"] = "WordBoundary"
+            c = mod.Communicate(text, voice, **kw)
+            async for chunk in c.stream():
+                if chunk["type"] == "audio":
+                    buf.extend(chunk["data"])
+                else:
+                    # WordBoundary：逐词高亮的时间戳（100ns 单位），失败不影响音频
+                    try:
+                        collector.add_edge_chunk(chunk)
+                    except Exception:
+                        pass
+
+        async def _gen_timed():
+            try:
+                await asyncio.wait_for(_gen(), timeout=EDGE_SYNTH_TIMEOUT)
+            except asyncio.TimeoutError:
+                raise _SynthTimeout()
+
+        loop = asyncio.new_event_loop()
         try:
-            loop.run_until_complete(_gen_timed(True))
-        except Exception:
-            # 拿不到词边界时（极短句/纯标点/服务端抖动）库会抛错；音频已收到的照用，
-            # 音频没收到就退回"只要句子边界"再合成一次，保证朗读不出问题。
-            if not buf:
-                loop.run_until_complete(_gen_timed(False))
-    finally:
-        loop.close()
-    return bytes(buf), collector.finish()
+            loop.run_until_complete(_gen_timed())
+        finally:
+            try:
+                loop.close()
+            except Exception:
+                pass
+        audio = bytes(buf)
+        if not audio:
+            raise RuntimeError("Edge 语音未返回音频")
+        return audio, collector.finish()
+
+    try:
+        return _attempt(True)
+    except _SynthTimeout:
+        raise RuntimeError("Edge 语音合成超时")
+    except Exception:
+        try:
+            return _attempt(False)
+        except _SynthTimeout:
+            raise RuntimeError("Edge 语音合成超时")
 
 
 # ---------- 外部 TTS 引擎（VOICEVOX / vits-simple-api / Google / 火山 / OpenAI 兼容 / 自定义） ----------
@@ -603,11 +625,12 @@ def list_vits_speakers(base, proxy=None):
 
 
 class _SynthBudget:
-    """Edge 语音合成总线程预算：直接朗读预取与整本缓存共用同一份总线程数。
+    """语音合成总线程预算：朗读现场合成与整本缓存共用同一份总线程数。
 
-    - 总线程数来自下载管理器的「总线程数」设置（3~12，默认 6）；
-    - 预取（high=True）优先拿线程，保证朗读不断句；整本缓存用剩余空闲线程；
-    - 预取队列填满后不再申请，整本缓存可以独占总线程数，因此两者切换时自动动态分配。
+    - 总线程数来自「总线程数」设置（3~12，默认 6）；
+    - 现场合成（high=True）优先拿线程；整本缓存（low）用剩余空闲线程；
+    - 正在朗读时通过 set_high_reserve(1) 给现场合成预留 1 个名额，
+      整本缓存最多用到 total-1，永远堵不住当前播放句。
     """
 
     def __init__(self, total=6):
@@ -615,6 +638,7 @@ class _SynthBudget:
         self._total = max(1, int(total or 1))
         self._active = 0
         self._waiting_high = 0
+        self._high_reserve = 0
 
     @property
     def total(self):
@@ -628,6 +652,16 @@ class _SynthBudget:
             n = 6
         with self._cond:
             self._total = n
+            self._cond.notify_all()
+
+    def set_high_reserve(self, n):
+        """朗读进行中预留的名额数（0=不预留，全给整本缓存；1=留 1 个给现场合成）。"""
+        try:
+            n = max(0, int(n))
+        except Exception:
+            n = 0
+        with self._cond:
+            self._high_reserve = n
             self._cond.notify_all()
 
     def acquire(self, high=False, stop_evt=None, pause_evt=None, timeout=None, cancel_cb=None):
@@ -647,7 +681,8 @@ class _SynthBudget:
                                 return False
                         except Exception:
                             pass
-                    if self._active < self._total and (high or self._waiting_high == 0):
+                    limit = self._total if high else max(1, self._total - self._high_reserve)
+                    if self._active < limit and (high or self._waiting_high == 0):
                         self._active += 1
                         return True
                     if deadline is not None and time.monotonic() >= deadline:
@@ -808,8 +843,13 @@ class _EdgePrefetch:
                 pending.append((evt, box))
 
             while not self._stopped.is_set():
-                # 保持最多 total 句同时在合成；有共享预算时线程数就是「总线程数」设置
-                want = self._budget.total if self._budget is not None else self._workers
+                # 保持最多「总线程数 - 1」句同时在预取（预留至少 1 个名额给当前正在朗读
+                # 的句子）：旧版把总线程数全部塞给预取，当前句反而要排队等预取让位，
+                # 网络稍慢就等满 18 秒超时回退系统语音，表现为“缓冲跟不上就断了”。
+                if self._budget is not None:
+                    want = max(1, self._budget.total - 1)
+                else:
+                    want = self._workers
                 while len(pending) < want:
                     try:
                         meta = next(gen)
@@ -902,11 +942,16 @@ class WholeBookCacher:
         self._flush_cb = flush_cb # 完成/暂停/取消时回调（大小索引落盘）
         self._chapter_indices = chapter_indices  # set[int] 或 None=全部
         self._tasks = []  # [(ci, off, text)]，由后台线程构建
+        self._task_keys = None  # {(ci, off)}：快速判断某句是否在本任务列表里（构建完才有）
+        self._chapter_spans = {}  # ci -> (起始任务索引, 结束任务索引)，优先堆快速定位
         self._total = 0
         self._done = 0
         self._next = 0
         self._completed = set()  # 已完成任务索引（持久化）
         self._retry_heap = []  # 暂停时退回、或本轮重试耗尽的任务索引（供继续时补跑）
+        self._priority_heap = []  # 当前句优先：从当前朗读位置起本章剩余的索引
+        self._priority_from = None  # 待应用优先起点 (ci, off)
+        self._claimed = set()  # 已被 worker 领走（含正在合成）的索引，防重复领
         self._failed = set()  # 本轮重试耗尽的任务索引（等所有 worker 收尾后转回重试堆）
         self._active_workers = 0
         self._lock = threading.Lock()
@@ -926,6 +971,8 @@ class WholeBookCacher:
             with self._lock:
                 self._tasks = list(preset_tasks)
                 self._total = len(self._tasks)
+                self._task_keys = {(int(t[0]), int(t[1])) for t in self._tasks}
+                self._build_spans_locked()
             self._build_ready.set()
         else:
             # 任务列表在后台线程构建：百万字长篇小说逐章切句耗时，不能阻塞 GUI 线程
@@ -969,6 +1016,12 @@ class WholeBookCacher:
                     return None
             completed = set(data.get("completed", []))
             done = data.get("done", len(completed))
+            # 章节范围也要一致：总数偶然相等但章节不同时不能复用索引进度
+            saved_ch = data.get("chapters")
+            cur_ch = (sorted(int(i) for i in self._chapter_indices)
+                      if self._chapter_indices is not None else None)
+            if saved_ch != cur_ch:
+                return None
             return done, completed
         except Exception:
             return None
@@ -1022,6 +1075,8 @@ class WholeBookCacher:
             self._build_tasks()
             with self._lock:
                 self._total = len(self._tasks)
+                self._task_keys = {(int(t[0]), int(t[1])) for t in self._tasks}
+                self._build_spans_locked()
         except Exception as e:
             with self._lock:
                 self._build_error = e
@@ -1056,6 +1111,8 @@ class WholeBookCacher:
             if self._build_error is not None:
                 self._state = "cancelled"
                 return
+            if self._priority_from is not None:
+                self._apply_priority_locked()
             total = self._total
         if total == 0:
             with self._lock:
@@ -1158,22 +1215,81 @@ class WholeBookCacher:
     def set_auto_shutdown(self, on):
         self._auto_shutdown = bool(on)
 
-    def _claim_task(self):
-        """领取下一个任务：优先补跑失败/暂停退回的索引，其次顺序取新任务。"""
+    def has_task(self, ci, off):
+        """任务列表里是否有 (ci, off) 这一句；列表仍在构建时返回 True（先当作会产出）。"""
         with self._lock:
-            while self._retry_heap:
-                idx = heapq.heappop(self._retry_heap)
-                if idx not in self._completed:
+            keys = self._task_keys
+        if keys is None:
+            return True
+        try:
+            return (int(ci), int(off)) in keys
+        except Exception:
+            return False
+
+    def prioritize_from(self, ci, off):
+        """把当前朗读位置起本章剩余句子排到最前（只改领取顺序，不动任务索引/进度）。"""
+        try:
+            ci, off = int(ci), int(off)
+        except Exception:
+            return
+        with self._lock:
+            self._priority_from = (ci, off)
+            if self._tasks:
+                self._apply_priority_locked()
+
+    def _build_spans_locked(self):
+        spans = {}
+        for i, t in enumerate(self._tasks):
+            ci = int(t[0])
+            sp = spans.get(ci)
+            if sp is None:
+                spans[ci] = [i, i + 1]
+            else:
+                sp[1] = i + 1
+        self._chapter_spans = {k: (v[0], v[1]) for k, v in spans.items()}
+
+    def _apply_priority_locked(self):
+        """在已持锁下：按 _priority_from 重建优先堆（当前句优先）。"""
+        target = self._priority_from
+        self._priority_from = None
+        if not target or not self._tasks:
+            return
+        ci0, off0 = target
+        span = (self._chapter_spans or {}).get(ci0)
+        if span is None:
+            return
+        s, e = span
+        idxs = []
+        for i in range(s, e):
+            ci, off, _t = self._tasks[i]
+            if off >= off0 and i not in self._completed and i not in self._claimed:
+                idxs.append(i)
+        heapq.heapify(idxs)
+        self._priority_heap = idxs
+
+    def _claim_task(self):
+        """领取下一个任务：当前句优先 → 失败/退回补跑 → 顺序取新任务。"""
+        with self._lock:
+            for heap in (self._priority_heap, self._retry_heap):
+                while heap:
+                    idx = heapq.heappop(heap)
+                    if idx in self._completed or idx in self._claimed:
+                        continue
+                    self._claimed.add(idx)
                     return idx
-            if self._next < len(self._tasks):
+            while self._next < len(self._tasks):
                 idx = self._next
                 self._next += 1
+                if idx in self._completed or idx in self._claimed:
+                    continue
+                self._claimed.add(idx)
                 return idx
         return None
 
     def _requeue_task(self, idx):
         """任务未完成就中断（暂停/取消）时退回，恢复后不会漏句。"""
         with self._lock:
+            self._claimed.discard(idx)
             if idx in self._completed or self._cancelled.is_set():
                 return
             heapq.heappush(self._retry_heap, idx)
@@ -1258,17 +1374,22 @@ class WholeBookCacher:
                 with self._lock:
                     already = idx in self._completed
                 if already:
+                    with self._lock:
+                        self._claimed.discard(idx)
                     continue
                 ci, off, text = self._tasks[idx]
                 if self._file_exists(ci, off):
                     # 文件已存在（可能是之前缓存的），标记完成
                     with self._lock:
+                        self._claimed.discard(idx)
                         if idx not in self._completed:
                             self._completed.add(idx)
                             self._done += 1
                     self._maybe_save()
                     continue
                 outcome = self._process_task(idx, ci, off, text)
+                with self._lock:
+                    self._claimed.discard(idx)
                 if outcome == "cancelled":
                     self._requeue_task(idx)
                     return
@@ -1283,6 +1404,7 @@ class WholeBookCacher:
             self._active_workers = max(0, self._active_workers - 1)
             if self._active_workers > 0:
                 return
+            self._claimed.clear()
             if self._cancelled.is_set() or self._state != "caching":
                 return
             if self._done >= self._total:
@@ -1671,17 +1793,12 @@ class SpeechController:
         return self._volume
 
     def prefetch_progress(self):
-        """返回 Edge 后端当前预取缓存进度 (已缓存句数, 上限)；非 Edge 或未朗读返回 None。"""
-        with self._cv:
-            if self._backend != "edge":
-                return None
-            pf = self._edge_prefetch
-        if pf is None:
-            return None
-        try:
-            return (pf._queue.qsize(), _EdgePrefetch.MAX_AHEAD)
-        except Exception:  # pragma: no cover
-            return None
+        """兼容保留：内存 30 句预取已停用（直读改走磁盘整本缓存），恒返回 None。
+
+        状态栏不再显示「语音缓存 x/30」；整本缓存进度走 book_cache_status/
+        book_cache_history（状态栏显示「整本缓存 done/total」）。
+        """
+        return None
 
     # ---------- 整本语音缓存 ----------
     def set_cache_workers(self, n):
@@ -2677,6 +2794,154 @@ class SpeechController:
             # 跳句（keep_prefetch=True）不重读章节名：否则每按一次 → 都要先合成一次标题
             self._announce_first = not keep_prefetch
             self._cv.notify_all()
+        # 点播放自动走整本缓存「从本章起」：当前章→全书末尾，已缓存句自动跳过；
+        # 同时给现场兜底合成预留 1 个线程名额，缓存不能堵住当前句。
+        try:
+            self._synth_budget.set_high_reserve(1)
+            self._auto_start_book_cache(book, int(chapter_idx), int(char_offset))
+        except Exception:
+            pass
+
+    def _same_cache_voice(self, cacher, voice, rate, is_external):
+        try:
+            return (getattr(cacher, "_voice", None) == voice
+                    and int(getattr(cacher, "_rate", -1) or -1) == int(rate)
+                    and bool(getattr(cacher, "_is_external", False)) == bool(is_external))
+        except Exception:
+            return False
+
+    def _auto_start_book_cache(self, book, ci, off):
+        """点播放自动确保「当前章→全书末」整本缓存任务在跑（已缓存句跳过）。
+
+        - 正在同范围/更大范围缓存 → 只把当前朗读位置优先；
+        - 暂停中同范围 → 恢复并优先当前句；
+        - 已完成同范围 → 直接靠磁盘缓存播放；
+        - 范围不够（往回跳到更早章）/语音语速变了/已取消 → 重建对应范围的任务。
+        """
+        with self._cv:
+            backend = self._backend
+            if backend == "edge":
+                is_external = False
+                voice = self._edge_voice
+            elif backend == "external":
+                is_external = True
+                voice = self._external_voice
+            else:
+                return
+            rate = int(self._rate)
+        if not self._tts_cache_dir or not book or not getattr(book, "chapters", None):
+            return
+        n = len(book.chapters)
+        if n <= 0:
+            return
+        ci = max(0, min(int(ci), n - 1))
+        bid = str(getattr(self, "_book_id", None) or "book")
+        need = set(range(ci, n))
+        with self._book_cachers_lock:
+            cacher = self._book_cachers.get(bid)
+        if cacher is not None:
+            try:
+                st = str(cacher.status().get("state") or "")
+            except Exception:
+                st = "cancelled"
+            cov = getattr(cacher, "_chapter_indices", None)
+            try:
+                covers = (cov is None) or need.issubset(set(cov))
+            except Exception:
+                covers = False
+            if covers and self._same_cache_voice(cacher, voice, rate, is_external):
+                if st in ("building", "caching"):
+                    try:
+                        cacher.prioritize_from(ci, int(off))
+                    except Exception:
+                        pass
+                    return
+                if st == "paused":
+                    try:
+                        cacher.prioritize_from(ci, int(off))
+                        cacher.resume()
+                    except Exception:
+                        pass
+                    return
+                if st == "done":
+                    return
+            # 范围/语音语速不一致或已取消：结束旧任务，按新范围新建
+            try:
+                cacher.cancel()
+            except Exception:
+                pass
+        self.start_book_cache(book, bid, need, resume=True)
+        c2 = self._cacher_for(bid)
+        if c2 is not None:
+            try:
+                c2.prioritize_from(ci, int(off))
+            except Exception:
+                pass
+
+    def resume_book_cache_task(self, book_id, book, voice, rate,
+                               chapter_indices=None, is_external=False):
+        """启动时自动续传某个已有进度的整本缓存任务（按 progress.json 还原的参数）。"""
+        voice = str(voice or "")
+        if not voice or voice.startswith("ext:"):
+            return {"state": "unsupported"}
+        if not self._tts_cache_dir or not book or not getattr(book, "chapters", None):
+            return {"state": "unavailable"}
+        bid = str(book_id or "book")
+        with self._book_cachers_lock:
+            existing = self._book_cachers.get(bid)
+            if existing is not None:
+                return existing.status()
+            pron_rules, pron_version = self._pron_context(bid)
+            cacher = WholeBookCacher(
+                book, bid, self._tts_cache_dir, voice, int(rate), chapter_indices,
+                bump_cb=self._tts_size_bump, size_cb=self.tts_cache_size,
+                flush_cb=self._tts_size_persist,
+                workers=self._cache_workers,
+                is_external=is_external,
+                cache_key=self._ensure_cache_key(bid, book),
+                budget=self._synth_budget,
+                pron_rules=pron_rules, pron_version=pron_version,
+            )
+            self._book_cachers[bid] = cacher
+        cacher.start(resume=True)
+        return cacher.status()
+
+    def _cache_is_active(self, book_id=None):
+        """该书当前是否有正在构建/合成的整本缓存任务。"""
+        cacher = self._cacher_for(book_id)
+        if cacher is None:
+            return False
+        try:
+            return str(cacher.status().get("state") or "") in ("building", "caching")
+        except Exception:
+            return False
+
+    def _wait_cached_audio(self, ci, off, gen):
+        """等整本缓存把当前句写盘：命中返回音频字节，超时/停止/缓存不活跃返回 None。"""
+        cacher = None
+        try:
+            bid = str(getattr(self, "_play_book_id", None) or self._book_id or "book")
+            cacher = self._cacher_for(bid)
+        except Exception:
+            cacher = None
+        if cacher is not None and hasattr(cacher, "has_task"):
+            try:
+                if not cacher.has_task(ci, off):
+                    return None  # 起点在句中间/不在任务列表：直接现场合成，不白等
+            except Exception:
+                pass
+        deadline = time.time() + EDGE_CACHE_WAIT_TIMEOUT
+        while True:
+            audio = self._cached_audio(ci, off)
+            if audio:
+                return audio
+            if self._should_stop(gen) or self._clock.current != gen:
+                return None
+            if time.time() >= deadline:
+                return None
+            if not self._cache_is_active():
+                return None
+            time.sleep(0.05)
 
     def pause(self):
         with self._cv:
@@ -2715,6 +2980,10 @@ class SpeechController:
             self._state = "idle"
             self._gen = token
             self._cv.notify_all()
+        try:
+            self._synth_budget.set_high_reserve(0)
+        except Exception:
+            pass
         pf = self._edge_prefetch
         self._edge_prefetch = None
         if pf is not None:
@@ -2781,7 +3050,11 @@ class SpeechController:
                         self._cv.wait(0.15)
                         continue
                     last = (gen, ci, off)
-                self._run_session(book, ci, off, gen)
+                try:
+                    self._run_session(book, ci, off, gen)
+                except Exception as e:  # pragma: no cover
+                    # 单次会话异常不能带走工作线程：置回 idle 后等下一次 start()
+                    self._post({"type": "error", "message": f"朗读出错：{e}"}, gen)
         except Exception as e:  # pragma: no cover
             self._post({"type": "error", "message": f"朗读出错：{e}"})
 
@@ -2955,7 +3228,28 @@ class SpeechController:
                     time.sleep(gap)
                 off = next_orig
         finally:
-            # 预取队列不归会话所有：它由 stop() 关闭，跳句时保留给下一个会话复用。
+            # 失败/异常退出且仍持有当前令牌时，必须把状态归位（与 user stop 不同，
+            # 这里没人替我们改状态）：否则 _state 永远停在 playing，UI 以为还在朗读
+            # （按钮显示“暂停”、右键“从该段开始朗读”被当成活跃会话），而 _loop 的
+            # last 守卫又不会重跑同一 (gen, ci, off) → 表现为“断了以后再也读不了，
+            # 只能重启”。归位后 UI 收到 stopped 复位，重新开始/重选段落即可继续。
+            clear_reserve = False
+            with self._cv:
+                if self._clock.current == gen:
+                    if (self._book is not None and self._state != "idle"):
+                        self._book = None
+                        self._state = "idle"
+                        self._cv.notify_all()
+                    if self._book is None:
+                        clear_reserve = True
+            if clear_reserve:
+                # 朗读会话结束/失败归位：撤回现场合成的预留名额，
+                # 让整本缓存重新用满总线程数。（必须在锁外调预算，避免与
+                # 预算 acquire 里 cancel_cb → _should_stop 形成锁反转）
+                try:
+                    self._synth_budget.set_high_reserve(0)
+                except Exception:
+                    pass
             self._post({"type": "stopped"}, gen)
 
     def _wait_gap(self, seconds, gen):
@@ -3130,23 +3424,27 @@ class SpeechController:
 
     def _speak_edge(self, text, gen, ci, off, content, next_off, chapters, cl_off=None,
                     start_event=None, speech_text=None):
-        """Edge 语音：整本缓存命中直接播放；否则复用预取/现场合成；失败回退系统语音。
-        多人有声模式逐句独立音色，禁用批量预取（音色随句变化，预取会串音色）。
+        """Edge 语音：优先命中磁盘整本缓存直接播放；未命中时等整本缓存把当前句写盘，
+        超时/缓存不活跃则现场合成当前句；仍失败再回退系统语音。
+
+        2026-12-28：点播放自动走整本缓存「从本章起」，直读不再使用内存 30 句预取队列
+        （_EdgePrefetch），状态栏也不再显示「语音缓存 x/30」。
 
         `start_event`：字幕/高亮事件，等音频真正开始播放时再发（见 `_play_audio_file`）。
         `speech_text`：纠音后的朗读文本；None 表示本句无需改音，沿用 text。
         """
+        if self._clock.current != gen:
+            return False
+        # 旧版内存预取队列已停用：遗留对象一律关闭清理
+        old_pf = self._edge_prefetch
+        if old_pf is not None:
+            self._edge_prefetch = None
+            try:
+                old_pf.close()
+            except Exception:
+                pass
         cached = self._cached_audio(ci, off) if self._backend in ("edge", "external") else None
         if cached:
-            # 已命中整本缓存：不会再使用预取队列，关掉并清空，避免状态栏残留旧的「语音缓存 x/30」
-            if self._clock.current == gen:
-                old_pf = self._edge_prefetch
-                if old_pf is not None:
-                    try:
-                        old_pf.close()
-                    except Exception:
-                        pass
-                    self._edge_prefetch = None
             # 命中整本缓存：词表从同目录的 .words.json 读（缺文件则只有句子级高亮）
             return self._speak_edge_play(cached, gen, self._cached_words(ci, off),
                                          start_event=start_event)
@@ -3161,41 +3459,17 @@ class SpeechController:
             except Exception:
                 audio = None
         else:
-            pf = self._edge_prefetch
-            if pf is not None and (pf.exhausted() if hasattr(pf, "exhausted") else pf.stopped()):
-                self._edge_prefetch = None
-                pf = None
-            if pf is not None:
-                audio, words, rebuild = self._take_prefetched(
-                    pf, text, ci, cl_off, gen, time.time() + 8
-                )
-                if rebuild:
-                    # 队列用不上（目标在前方 / 越过目标）：丢掉重建。
-                    # 但只在本会话仍持有令牌时关闭——已被跳句顶替的旧会话不能动
-                    # 队列，留给新位置的新会话自己判断。
-                    if self._clock.current == gen:
-                        try:
-                            pf.close()
-                        except Exception:
-                            pass
-                        if self._edge_prefetch is pf:
-                            self._edge_prefetch = None
-            if audio is None:
-                # 现场合成当前句；同时立刻启动后续预取（并行，不再串行等合成完再预取）
-                # 先关掉可能还活着的旧队列：同一时刻只允许一个预取线程在跑，
-                # 否则点按跳句时每个会话都会新增一个合成线程，越积越多。
-                old = self._edge_prefetch
-                if old is not None:
-                    try:
-                        old.close()
-                    except Exception:
-                        pass
-                    if self._edge_prefetch is old:
-                        self._edge_prefetch = None
-                # 先带超时/会话取消拿到自己的名额，再启动后续预取：
-                # 1) 预取不会把总预算抢光让当前句干等；
-                # 2) 网络卡死占满预算时最多等 EDGE_ACQUIRE_TIMEOUT 就回退系统语音，
-                #    绝不会像旧版那样无限阻塞、重选段落也无效、只能重启。
+            # 1) 等整本缓存把当前句写盘（当前句已在缓存器里优先排队）
+            waited = self._wait_cached_audio(ci, off, gen)
+            if waited is not None:
+                if self._clock.current != gen:
+                    return False
+                audio = waited
+                words = self._cached_words(ci, off)
+            else:
+                # 2) 缓存暂停/未启动/超时：现场合成当前句（高优先级，占用预留名额）
+                if self._clock.current != gen:
+                    return False
                 acquired = self._synth_budget.acquire(
                     high=True,
                     timeout=EDGE_ACQUIRE_TIMEOUT,
@@ -3203,35 +3477,22 @@ class SpeechController:
                 )
                 if acquired:
                     try:
-                        bid = str(getattr(self, "_play_book_id", None) or self._book_id or "book")
-                        synth_cb = lambda t, c_i, o: self._synth_for_book(bid, t, c_i, o)
-                        self._edge_prefetch = _EdgePrefetch(
-                            synth_cb, chapters, ci, content, next_off,
-                            _EdgePrefetch.MAX_AHEAD,
-                            cache_fn=self._prefetch_cached_audio,
-                            budget=self._synth_budget,
-                        )
-                        try:
-                            audio, words = self._edge_synthesize(speech_text or text)
-                        except Exception:
-                            audio = None
+                        audio, words = self._edge_synthesize(speech_text or text)
+                    except Exception:
+                        audio = None
                     finally:
                         self._synth_budget.release()
         if audio:
             return self._speak_edge_play(audio, gen, words, start_event=start_event)
-        # 联网失败：回退系统语音（仅提示一次）
+        # 联网失败 / 等预算超时：回退系统语音（仅提示一次；事件只归当前会话）
+        if self._clock.current != gen:
+            return False
         if not self._edge_fail_posted:
             self._edge_fail_posted = True
             self._post(
-                {"type": "error", "message": "联网语音生成失败，正在尝试系统语音"}
+                {"type": "error", "message": "联网语音生成失败，正在尝试系统语音"},
+                gen,
             )
-        pf = self._edge_prefetch
-        if pf is not None and self._clock.current == gen:
-            try:
-                pf.close()
-            except Exception:
-                pass
-            self._edge_prefetch = None
         return self._speak_sapi(speech_text or text, gen, fallback=True, start_event=start_event)
 
     def _speak_edge_play(self, audio, gen, words=None, start_event=None):

@@ -127,5 +127,102 @@ if held:
 check("直读等预算超时后回退系统语音", ret is True and len(fallback) == 1 and len(edge_calls) == 0 and dt < 1.5,
       "ret=%r fallback=%d edge=%d %.2fs" % (ret, len(fallback), len(edge_calls), dt))
 
+
+# 6) 预取不能把总预算占满：必须给当前朗读句留至少 1 个名额
+b3 = _SynthBudget(2)
+gate = threading.Event()
+entered = []
+
+
+def gate_synth(text):
+    entered.append(text)
+    gate.wait(5)
+    return b"A", []
+
+
+pf3 = _EdgePrefetch(gate_synth, [_Ch()], 0, _Ch.content, 0, 5, budget=b3)
+time.sleep(0.4)
+got4 = b3.acquire(high=True, timeout=0.5)
+if got4:
+    b3.release()
+pf3.close()
+gate.set()
+time.sleep(0.05)
+check("预取不全占预算（当前句始终有可用名额）",
+      got4 is True and len(entered) <= 1,
+      "got=%r entered=%d active=%s" % (got4, len(entered), b3._active))
+
+
+# 7) 超时前收到的半截音频必须丢弃，不能当成功音频返回（截断 MP3 会播放失败）
+class _PartialComm:
+    def __init__(self, *a, **k):
+        pass
+
+    async def stream(self):
+        yield {"type": "audio", "data": b"ID3PARTIAL"}
+        await asyncio.sleep(30)
+
+
+fake_partial = type("FakeEdgeTTSPartial", (), {"Communicate": _PartialComm})
+_orig_load = tts_engine._load_edge_tts
+_orig_timeout = tts_engine.EDGE_SYNTH_TIMEOUT
+tts_engine._load_edge_tts = lambda: fake_partial
+tts_engine.EDGE_SYNTH_TIMEOUT = 0.2
+res = None
+raised = False
+t0 = time.time()
+try:
+    res = synth_audio("半截音频。", "zh-CN-XiaoxiaoNeural", 200)
+except Exception:
+    raised = True
+dt = time.time() - t0
+tts_engine._load_edge_tts = _orig_load
+tts_engine.EDGE_SYNTH_TIMEOUT = _orig_timeout
+check("合成超时丢弃半截音频并抛错",
+      raised and res is None and dt < 1.5,
+      "raised=%r res=%r %.2fs" % (raised, res, dt))
+
+
+# 8) 合成/播放失败后会话状态必须归位 idle，不能停在 playing（否则重选段落无效）
+tts2 = SpeechController()
+tts2.set_voice("zh-CN-XiaoxiaoNeural")
+tts2.set_cache_workers(1)
+tts2.set_read_chapter_title(False)
+tts2._cached_audio = lambda ci, off: None
+tts2._edge_synthesize = lambda text: (b"", [])
+sapi_calls = []
+tts2._speak_sapi = lambda *a, **k: (sapi_calls.append(1), False)[1]
+
+
+class _Book:
+    title = "测试书"
+    chapters = [_Ch()]
+
+
+tts2.start(_Book(), 0, 0)
+deadline = time.time() + 3.0
+while time.time() < deadline and tts2.is_active():
+    time.sleep(0.05)
+evts = tts2.drain()
+types = [e.get("type") for e in evts]
+check("合成失败后会话状态归位为 idle（不卡在 playing）",
+      not tts2.is_active() and tts2._state == "idle" and "stopped" in types,
+      "state=%s types=%s sapi=%d" % (tts2._state, types, len(sapi_calls)))
+
+
+# 9) 归位之后重新开始朗读能真正进入新会话（能读到内容）
+played = []
+tts2._edge_synthesize = lambda text: (b"EDGE", [])
+tts2._speak_edge_play = lambda *a, **k: (played.append(1), True)[1]
+tts2.start(_Book(), 0, 0)
+deadline = time.time() + 3.0
+while time.time() < deadline and not played:
+    time.sleep(0.05)
+check("失败归位后重新开始朗读能进入新会话", len(played) >= 1, "played=%d" % len(played))
+try:
+    tts2.stop()
+except Exception:
+    pass
+
 print("RESULT:", "PASS" if not FAIL else "FAIL %d" % len(FAIL))
 sys.exit(0 if not FAIL else 1)

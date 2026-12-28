@@ -119,6 +119,22 @@ def main():
     def _dbg(*a):
         if os.environ.get("DD_DEBUG"):
             print("[main]", *a, flush=True)
+    # MCP stdio 桥：AI 客户端按 command 启动本进程，只做 stdin → 本机 MCP HTTP 转发；
+    # 不建窗口、不走单实例（否则会被已运行的主程序挡掉）。
+    try:
+        _argv = [str(x) for x in sys.argv[1:]]
+    except Exception:
+        _argv = []
+    if "--mcp-stdio" in _argv:
+        if getattr(sys, "frozen", False):
+            BASE = os.path.dirname(sys.executable)
+        else:
+            BASE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+            if BASE not in sys.path:
+                sys.path.insert(0, BASE)
+        from novelreader.mcp_server import run_stdio_bridge
+        run_stdio_bridge()
+        return
     _dbg("m1 dpi")
     _enable_dpi_awareness()
     _dbg("m2 tcltk")

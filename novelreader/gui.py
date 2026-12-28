@@ -150,6 +150,11 @@ class NovelReaderBase:
         self._apply_settings_to_ui()
         self._refresh_bookshelf()
         self._bind_shortcuts()
+        # MCP 接口：主线程派发队列 + 延迟启动本地 HTTP 服务（供 AI 客户端调用）
+        try:
+            self._mcp_init()
+        except Exception:
+            pass
 
         # 定时轮询 TTS 事件（工作线程 → UI）
         self.root.after(100, self._poll_tts)
@@ -226,6 +231,11 @@ class NovelReaderBase:
             self._loading_done = True
         # 启动后台：一次性迁移旧音频缓存目录结构 + 校准大小索引（不阻塞 UI）
         self._migrate_tts_cache_bg()
+        # 启动后台：自动续传有进度的整本缓存（设置「启动自动续传缓存」默认开；延迟几秒不拖慢启动）
+        try:
+            self.root.after(4000, self._auto_resume_caches_start)
+        except Exception:
+            pass
     def _icon_path(self):
         """解析程序图标路径（优先用户自定义皮肤图标，其次默认 app.ico）。"""
         try:
@@ -1556,6 +1566,10 @@ class NovelReaderBase:
             self._lan_stop()
         except Exception:
             pass
+        try:
+            self._mcp_stop()
+        except Exception:
+            pass
         self.root.destroy()
 
 # ============ Mixin 组装 ============
@@ -1579,6 +1593,7 @@ from .engine_ui import EngineMixin
 from .sync_ui import SyncMixin
 from .stats_ui import StatsMixin
 from .pronunciation_ui import PronunciationMixin
+from .mcp_ui import McpMixin
 from .i18n import T as _T
 
 
@@ -1604,6 +1619,7 @@ class NovelReaderApp(
     SyncMixin,
     StatsMixin,
     PronunciationMixin,
+    McpMixin,
 ):
     """多多朗读主应用（由基类 + 各功能 Mixin 组装，行为与原单文件一致）。"""
     pass

@@ -110,7 +110,12 @@ class DialogMixin:
             ("word", _T("朗读章节名"),
              _T("开") if self.settings.get("tts_read_title", True) else _T("关"),
              self._toggle_read_title),
+            # 启动自动续传缓存：程序启动后后台自动续跑有进度的整本缓存（点一下即切换开/关）
+            ("cache", _T("启动自动续传缓存"),
+             _T("开") if self.settings.get("tts_auto_resume_cache", True) else _T("关"),
+             self._toggle_auto_resume_cache),
             ("word", _T("朗读纠音"), _T("词典/改音"), self._show_pronunciation_dialog),
+            ("engine", _T("MCP 接口"), _T("AI 调用"), self._show_mcp_dialog),
             ("keyboard", _T("快捷键说明"), _T("Ctrl/±"), self._show_shortcuts_dialog),
             ("changelog", _T("更新记录"), _T("版本历史"), self._show_changelog_dialog),
             ("about", _T("关于"), _T("版本/作者"), self._show_about),
@@ -211,6 +216,21 @@ class DialogMixin:
         except Exception:
             pass
         self._flash_status(_T("已开启章节名朗读") if new else _T("已关闭章节名朗读"))
+
+    def _toggle_auto_resume_cache(self):
+        """设置面板：启动自动续传缓存 开 / 关。开启后立即尝试续跑现有进度任务。"""
+        new = not bool(self.settings.get("tts_auto_resume_cache", True))
+        self.settings["tts_auto_resume_cache"] = new
+        try:
+            self.storage.set_setting("tts_auto_resume_cache", new)
+        except Exception:
+            pass
+        if new:
+            try:
+                self._auto_resume_caches_start()
+            except Exception:
+                pass
+        self._flash_status(_T("已开启启动自动续传缓存") if new else _T("已关闭启动自动续传缓存"))
 
     def _close_settings_panel(self):
         """收起设置列表面板，并解除主窗口的点击监听。"""

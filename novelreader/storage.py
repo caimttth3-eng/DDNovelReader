@@ -232,6 +232,9 @@ DEFAULT_SETTINGS = {
     "tts_chapter_gap": 0.80,   # 章节之间的停顿（秒）
     "tts_cache_dir": "",       # 自定义整本语音缓存根目录（空=默认 %APPDATA%\\DDNovelReader\\tts_cache）
     "tts_cache_workers": 6,   # 语音合成总线程数（3~12，直读预取与整本缓存共用，超过 6 易被微软限流）
+    "tts_auto_resume_cache": True,  # 启动时后台自动续传有进度的整本缓存（设置面板可关）
+    "mcp_enabled": True,       # 内置通用 MCP 接口（仅本机 127.0.0.1，供 AI 客户端调用）
+    "mcp_port": 8932,          # MCP 本地 HTTP 端口（仅绑定 127.0.0.1）
     "merge_output_dir": "",   # 章节音频合并默认输出目录（空=用户目录/DDNovelReader/merged）
     "skip_update_version": "", # 用户选择「跳过此版本」的版本号（更新提示不再提醒该版本）
     # ---- WebDAV 数据同步（书架/进度/书签，不含正文与音频缓存）----

@@ -273,15 +273,11 @@ class CacheMixin:
         self._refresh_bookshelf()
         messagebox.showinfo(_T("已清除"), _T("已清除 {n} 个音频缓存目录。").format(n=n))
     def _update_tts_cache_label(self):
-        """右下角显示 Edge 语音预取缓存进度（如 30/30）；本地语音/未朗读时留空。"""
+        """右下角内存预取进度（原 30/30）已停用：直读改走磁盘整本缓存，这里保持留空。"""
         try:
-            pr = self.tts.prefetch_progress()
-        except Exception:
-            pr = None
-        if pr:
-            self.tts_cache_label.configure(text=_T("语音缓存 {a}/{b}").format(a=pr[0], b=pr[1]))
-        else:
             self.tts_cache_label.configure(text="")
+        except Exception:
+            pass
     def _lan_data_root(self):
         """局域网同步数据的落盘目录：`<正文缓存根>/lan`（与 cache/ 内容同根，可自定义位置）。
 
@@ -532,3 +528,230 @@ class CacheMixin:
         elif st["state"] == "paused":
             self.tts.resume_book_cache(self.current_bid)
             self._flash_status(_T("已继续整本缓存下载"))
+
+    # ---------- 启动自动续传有进度的整本缓存（设置：启动自动续传缓存，默认开） ----------
+    def _auto_resume_caches_start(self):
+        """后台扫描有进度的整本缓存并自动续跑；当前书籍优先。不阻塞启动。"""
+        if not bool(self.settings.get("tts_auto_resume_cache", True)):
+            return
+        th = getattr(self, "_auto_resume_thread", None)
+        if th is not None and th.is_alive():
+            return
+        try:
+            metas = []
+            for _bid, m in list(self.storage.all_books().items()):
+                if isinstance(m, dict):
+                    metas.append(dict(m))
+        except Exception:
+            return
+        preferred = str(getattr(self, "current_bid", None)
+                        or self.storage.get_setting("last_book") or "")
+        try:
+            th = threading.Thread(target=self._auto_resume_caches_worker,
+                                  args=(metas, preferred), daemon=True,
+                                  name="auto-resume-cache")
+            self._auto_resume_thread = th
+            th.start()
+        except Exception:
+            pass
+
+    def _auto_resume_scan_progress(self, root):
+        """扫描 <tts_cache>/<key>/<voice>/<rate>/progress.json，每本书取最新一条有进度未完成任务。"""
+        import json
+        cands = {}
+        try:
+            keys = os.listdir(root)
+        except Exception:
+            return []
+        for key in keys:
+            kd = os.path.join(root, key)
+            if not os.path.isdir(kd):
+                continue
+            try:
+                voices = os.listdir(kd)
+            except Exception:
+                continue
+            for v in voices:
+                vd = os.path.join(kd, v)
+                if not os.path.isdir(vd):
+                    continue
+                try:
+                    rates = os.listdir(vd)
+                except Exception:
+                    continue
+                for r in rates:
+                    rd = os.path.join(vd, r)
+                    pp = os.path.join(rd, "progress.json")
+                    if not os.path.isfile(pp):
+                        continue
+                    try:
+                        with open(pp, "r", encoding="utf-8") as f:
+                            data = json.load(f)
+                    except Exception:
+                        continue
+                    if not isinstance(data, dict):
+                        continue
+                    try:
+                        done = int(data.get("done") or 0)
+                        total = int(data.get("total") or 0)
+                    except Exception:
+                        continue
+                    state = str(data.get("state") or "")
+                    # 只续跑有进度且未完成的；已完成 / 用户手动停止(cancelled)不自动跑
+                    if done <= 0 or total <= 0 or done >= total:
+                        continue
+                    if state in ("done", "cancelled"):
+                        continue
+                    voice = str(data.get("voice") or "").strip()
+                    if not voice or voice.startswith("ext:"):
+                        continue  # 仅 Edge 语音（外部引擎可能依赖本地服务，不自动跑）
+                    rate_raw = data.get("rate")
+                    if rate_raw is None:
+                        continue
+                    cp = {"key": key, "dir": rd, "voice": voice, "voice_dir": v,
+                          "rate_raw": rate_raw, "chapters": data.get("chapters"),
+                          "done": done, "total": total, "state": state,
+                          "updated_at": float(data.get("updated_at") or 0)}
+                    old = cands.get(key)
+                    if old is None or cp["updated_at"] > old["updated_at"]:
+                        cands[key] = cp
+        return list(cands.values())
+
+    def _load_book_for_auto_cache(self, meta):
+        """后台续传用：从解析缓存/源文件加载 BookContent（不碰 Tk）。"""
+        try:
+            bid = str(meta.get("id") or "")
+            if bid:
+                cached = self.storage.read_cache(bid)
+                if cached:
+                    try:
+                        b = book_loader.BookContent.from_dict(cached)
+                        if getattr(b, "chapters", None):
+                            return b
+                    except Exception:
+                        pass
+            for field in ("source_bak", "path"):
+                p = meta.get(field) or ""
+                if p and os.path.exists(p):
+                    try:
+                        b = book_loader.parse_book(p)
+                        if getattr(b, "chapters", None):
+                            return b
+                    except Exception:
+                        continue
+        except Exception:
+            pass
+        return None
+
+    def _auto_resume_caches_worker(self, metas, preferred_bid):
+        """后台线程：续跑有进度的整本缓存任务；当前书籍优先，其余排队依次跑。"""
+        try:
+            root = self.tts._tts_cache_dir or ""
+            if not root or not os.path.isdir(root):
+                return
+            cands = self._auto_resume_scan_progress(root)
+            if not cands:
+                return
+            key_to_meta = {}
+            for m in metas:
+                bid = str(m.get("id") or "")
+                if not bid:
+                    continue
+                key = str(m.get("content_key") or "").strip()
+                if key:
+                    key_to_meta[key] = m
+                key_to_meta.setdefault(bid, m)  # 旧布局（键=书架 id）兼容
+            try:
+                from .content_key import content_key_of_book
+                if any(c["key"] not in key_to_meta for c in cands):
+                    for m in metas:
+                        if str(m.get("content_key") or "").strip():
+                            continue
+                        try:
+                            k = content_key_of_book(self.storage, m)
+                        except Exception:
+                            continue
+                        if k:
+                            key_to_meta.setdefault(k, m)
+            except Exception:
+                pass
+            plan = []
+            for c in cands:
+                meta = key_to_meta.get(c["key"])
+                if not meta:
+                    continue
+                bid = str(meta.get("id") or "")
+                if not bid:
+                    continue
+                raw_rate = c["rate_raw"]
+                if isinstance(raw_rate, (int, float)) and not isinstance(raw_rate, bool):
+                    rate = int(raw_rate)  # 迁移前的 PC 整数标度
+                else:
+                    from .content_key import rate_from_pct
+                    try:
+                        rate = rate_from_pct(raw_rate)
+                    except Exception:
+                        continue
+                chapters = c.get("chapters")
+                ch_set = None
+                if isinstance(chapters, list) and chapters:
+                    try:
+                        ch_set = set(int(x) for x in chapters)
+                    except Exception:
+                        ch_set = None
+                c["bid"] = bid
+                c["meta"] = meta
+                c["rate"] = rate
+                c["chapter_indices"] = ch_set
+                c["is_external"] = str(c["voice"]).startswith("ext:")
+                plan.append(c)
+            if not plan:
+                return
+            plan.sort(key=lambda x: (0 if x["bid"] == str(preferred_bid) else 1,
+                                     -x.get("updated_at", 0)))
+            for c in plan:
+                if not bool(self.settings.get("tts_auto_resume_cache", True)):
+                    return
+                bid = c["bid"]
+                try:
+                    ex = self.tts._cacher_for(bid)
+                except Exception:
+                    ex = None
+                if ex is not None:
+                    continue
+                book = self._load_book_for_auto_cache(c["meta"])
+                if book is None or not getattr(book, "chapters", None):
+                    continue
+                try:
+                    from .tts_engine import _voice_cache_dir
+                    from .content_key import rate_dir_key
+                    key = self.tts._ensure_cache_key(bid, book)
+                    pron_ver = self.tts._pron_version_for(bid)
+                    exp_vdir = _voice_cache_dir(c["voice"], c["is_external"], pron_ver)
+                    exp_dir = os.path.join(root, str(key), exp_vdir, rate_dir_key(c["rate"]))
+                    if (os.path.normcase(os.path.abspath(exp_dir))
+                            != os.path.normcase(os.path.abspath(c["dir"]))):
+                        continue
+                except Exception:
+                    continue
+                try:
+                    st = self.tts.resume_book_cache_task(
+                        bid, book, c["voice"], c["rate"], c["chapter_indices"],
+                        is_external=c["is_external"])
+                except Exception:
+                    continue
+                if not st or str(st.get("state")) not in ("building", "caching"):
+                    continue
+                # 当前书优先占带宽：等这一本本轮缓存跑完（done/暂停/取消）再换下一本
+                while True:
+                    if not bool(self.settings.get("tts_auto_resume_cache", True)):
+                        return
+                    time.sleep(0.5)
+                    try:
+                        cur = self.tts.book_cache_status(bid) or {}
+                    except Exception:
+                        break
+                    if str(cur.get("state")) not in ("building", "caching"):
+                        break
+        except Exception:
+            pass
