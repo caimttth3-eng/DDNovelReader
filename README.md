@@ -3,7 +3,7 @@
 支持 **Windows / macOS / Linux / Android / iOS** 五端的中文小说阅读器：**TTS 语音朗读**、
 主流电子书格式、书架管理、阅读进度自动保存与自动续读、整本语音缓存、多端同步。
 - **Windows**：绿色免安装 exe，双击即用
-- **macOS**：DMG 拖入即装（或 ZIP 解压），支持 M 系列与 Intel
+- **macOS**：DMG 拖入即装（或 ZIP 解压），支持 Apple Silicon（M 系列）
 - **Linux**：单文件可直接运行
 - **Android / iOS**：同一个 Flutter 工程（`dd_novel_reader/`），前往[移动版发布页](https://github.com/caimttth3-eng/DDNovelReader-Android)下载——安卓为 3 个 APK（arm64-v8a / armeabi-v7a / x86_64），iOS 为**未签名 IPA**（iOS/iPadOS 15.0+，需 Sideloadly / AltStore 自签，免费签名 7 天到期重签）
 
