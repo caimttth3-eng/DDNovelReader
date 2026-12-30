@@ -154,6 +154,15 @@ def main():
               and find_button(mgr, "添加词条") is not None
               and find_button(mgr, "关闭") is not None)
         check("管理弹窗无旧式 TButton", "TButton" not in cls)
+        win_h = mgr.winfo_height()
+        add_btns = [w for w in walk(mgr)
+                    if isinstance(w, skin.RoundButton) and getattr(w, "_text", "") == "添加词条"]
+        close_btn = find_button(mgr, "关闭")
+        check("管理弹窗底部词条按钮与关闭按钮完整可见",
+              len(add_btns) == 2 and close_btn is not None
+              and all(b.winfo_ismapped() and (b.winfo_rooty() - mgr.winfo_rooty() + b.winfo_height()) <= win_h
+                      for b in add_btns + [close_btn]),
+              "win_h=%s btns=%s" % (win_h, [(b.winfo_rooty() - mgr.winfo_rooty(), b.winfo_height(), b.winfo_ismapped()) for b in add_btns + ([close_btn] if close_btn else [])]))
         boxes = [w for w in walk(mgr) if isinstance(w, tk.Listbox)]
         texts = []
         for lb in boxes:

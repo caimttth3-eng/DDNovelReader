@@ -325,6 +325,14 @@ class TtsMixin:
             if not getattr(self, "_book_cache_done_flashed", False):
                 self._book_cache_done_flashed = True
                 self._flash_status(_T("整本语音缓存完成，朗读将零网络延迟"))
+        elif state == "auto_limited":
+            # 点播放自动触发的限章批次：完成即停，不冒充整本缓存完成、不弹零延迟提示
+            self.tts_cache_btn.configure(text=_T("整本缓存"))
+            self.book_cache_label.configure(
+                text=_T("自动缓存完成 {done}/{total} 句").format(done=done, total=total),
+                fg="#ffc857",
+                font=("微软雅黑", 9),
+            )
         elif state == "cancelled":
             self.tts_cache_btn.configure(text=_T("整本缓存"))
             self.book_cache_label.configure(text="", fg="#ffc857", font=("微软雅黑", 9))

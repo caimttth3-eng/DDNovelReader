@@ -291,13 +291,7 @@ class McpMixin:
 
         _refresh()
         try:
-            top.update_idletasks()
-            w = max(620, top.winfo_reqwidth())
-            h = max(640, top.winfo_reqheight())
-            sw, sh = top.winfo_screenwidth(), top.winfo_screenheight()
-            w = min(w, sw - 40)
-            h = min(h, sh - 60)
-            top.geometry("%dx%d+%d+%d" % (w, h, max(0, (sw - w) // 2), max(0, (sh - h) // 2)))
+            _dpi.fit_window(top, min_w=620, min_h=640, center=True)
         except Exception:
             pass
         return top

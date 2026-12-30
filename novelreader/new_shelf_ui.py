@@ -23,10 +23,6 @@ class NewShelfMixin:
     # ------------------------------------------------------------ 刷新/筛选/排序
     def _shelf_filter_values(self):
         q = ""
-        try:
-            q = self.shelf_search_var.get()
-        except Exception:
-            pass
         return (q, getattr(self, "_shelf_status_filter", "all"),
                 getattr(self, "_shelf_tag_filter", ""),
                 getattr(self, "_shelf_series_filter", ""))
@@ -52,7 +48,7 @@ class NewShelfMixin:
         self._refresh_bookshelf()
 
     def _toggle_shelf_view_mode(self):
-        self._shelf_view = "list" if getattr(self, "_shelf_view", "grid") == "grid" else "grid"
+        self._shelf_view = "list" if getattr(self, "_shelf_view", "list") == "grid" else "grid"
         try:
             if self._shelf_view == "grid":
                 # 从列表切回网格时沿用列表选中
@@ -193,7 +189,7 @@ class NewShelfMixin:
             pass
 
     def _selected_bids(self):
-        if getattr(self, "_shelf_view", "grid") == "grid":
+        if getattr(self, "_shelf_view", "list") == "grid":
             vis = set(getattr(self, "_shelf_visible_bids", []))
             sel = [b for b in getattr(self, "_shelf_selected", []) if b in vis]
             if sel:
@@ -213,7 +209,7 @@ class NewShelfMixin:
         return bids[0] if bids else None
 
     def _shelf_rows(self):
-        if getattr(self, "_shelf_view", "grid") == "grid":
+        if getattr(self, "_shelf_view", "list") == "grid":
             return list(getattr(self, "_shelf_visible_bids", []))
         try:
             return [iid for iid in self.shelf_tree.get_children() if iid != "__empty__"]
@@ -221,7 +217,7 @@ class NewShelfMixin:
             return []
 
     def _shelf_row_index_at(self, x, y):
-        if getattr(self, "_shelf_view", "grid") == "grid":
+        if getattr(self, "_shelf_view", "list") == "grid":
             return None
         rows = self._shelf_rows()
         if not rows:
@@ -253,17 +249,17 @@ class NewShelfMixin:
         return len(rows)
 
     def _shelf_drag_begin(self, event):
-        if getattr(self, "_shelf_view", "grid") == "grid":
+        if getattr(self, "_shelf_view", "list") == "grid":
             return
         super()._shelf_drag_begin(event)
 
     def _shelf_drag_motion(self, event):
-        if getattr(self, "_shelf_view", "grid") == "grid":
+        if getattr(self, "_shelf_view", "list") == "grid":
             return None
         return super()._shelf_drag_motion(event)
 
     def _shelf_select_all(self, event=None):
-        if getattr(self, "_shelf_view", "grid") == "grid":
+        if getattr(self, "_shelf_view", "list") == "grid":
             self._shelf_selected = list(getattr(self, "_shelf_visible_bids", []))
             self._shelf_sync_tree_selection(self._shelf_selected)
             self._draw_shelf_grid()
@@ -271,7 +267,7 @@ class NewShelfMixin:
         return super()._shelf_select_all(event)
 
     def _open_shelf_row(self, event):
-        if getattr(self, "_shelf_view", "grid") == "grid":
+        if getattr(self, "_shelf_view", "list") == "grid":
             return
         try:
             iid = self.shelf_tree.identify_row(event.y)
@@ -289,7 +285,7 @@ class NewShelfMixin:
         self._draw_shelf_grid()
 
     def _shelf_grid_mousewheel(self, event):
-        if getattr(self, "_shelf_view", "grid") != "grid":
+        if getattr(self, "_shelf_view", "list") != "grid":
             return None
         try:
             delta = -1 if getattr(event, "delta", 0) > 0 else 1
@@ -357,7 +353,7 @@ class NewShelfMixin:
         return w, margin, gap, cols, tile_w, tile_h, cover_w, cover_h
 
     def _draw_shelf_grid(self):
-        if not hasattr(self, "shelf_grid") or getattr(self, "_shelf_view", "grid") != "grid":
+        if not hasattr(self, "shelf_grid") or getattr(self, "_shelf_view", "list") != "grid":
             return
         canvas = self.shelf_grid
         try:
@@ -371,8 +367,7 @@ class NewShelfMixin:
             bids = list(getattr(self, "_shelf_visible_bids", []))
             if not bids:
                 canvas.configure(scrollregion=(0, 0, w, max(1, canvas.winfo_height())))
-                empty = _T("（没有匹配的书籍）") if (self.shelf_search_var.get().strip()
-                                              or getattr(self, "_shelf_status_filter", "all") != "all") else _T("（书架为空，点击『添加书籍』导入）")
+                empty = _T("（没有匹配的书籍）") if getattr(self, "_shelf_status_filter", "all") != "all" else _T("（书架为空，点击『添加书籍』导入）")
                 canvas.create_text(w // 2, _dpi.px(canvas, 70), text=empty, fill=pal["muted"],
                                    font=("微软雅黑", 10), width=max(80, w - 30), justify="center")
                 return
@@ -537,9 +532,9 @@ class NewShelfMixin:
             pass
 
     def _popup_shelf_menu(self, event):
-        view = getattr(self, "_shelf_view", "grid")
+        view = getattr(self, "_shelf_view", "list")
         bid = None
-        if getattr(self, "_shelf_view", "grid") == "grid":
+        if getattr(self, "_shelf_view", "list") == "grid":
             bid = self._shelf_card_at(event.x, event.y)
             if bid and bid not in getattr(self, "_shelf_selected", []):
                 self._shelf_selected = [bid]

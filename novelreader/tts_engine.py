@@ -895,6 +895,9 @@ class _EdgePrefetch:
         self._stopped.set()
 
 
+AUTO_CACHE_CHAPTER_LIMIT = 100  # 点播放触发的自动缓存最多预下载的章节数
+
+
 class WholeBookCacher:
     """整本语音缓存：后台多线程把全书逐句合成并落盘。
 
@@ -914,7 +917,7 @@ class WholeBookCacher:
     def __init__(self, book, book_id, cache_root, voice, rate, chapter_indices=None,
                  bump_cb=None, size_cb=None, flush_cb=None, preset_tasks=None,
                  workers=None, is_external=False, cache_key=None, budget=None,
-                 pron_rules=None, pron_version=""):
+                 pron_rules=None, pron_version="", auto_limited=False):
         if workers:
             self.WORKERS = workers
         # 共享总线程预算（与直接朗读预取共用）；None 时保持旧行为：线程数不受限
@@ -926,6 +929,8 @@ class WholeBookCacher:
         self._is_external = is_external
         self._pron = pron_rules if isinstance(pron_rules, PronunciationRules) else PronunciationRules()
         self._pron_version = str(pron_version or "")
+        # 点播放自动触发的批次：完成后进入 auto_limited，不冒充整本缓存 100% 完成
+        self._auto_limited = bool(auto_limited)
         # 每本书一个顶层目录：<cache_root>/<content_key>/<语音>[~p<纠音版本>]/<语速百分比>/
         # 语速目录名 = 实际合成百分比（rate_dir_key），与安卓端对齐；
         # external voice_id 很长（ext:gptsovits:...），用 hash 缩短
@@ -1048,6 +1053,7 @@ class WholeBookCacher:
                     "completed": completed,
                     "chapters": (sorted(int(i) for i in self._chapter_indices)
                                  if self._chapter_indices is not None else None),
+                    "auto_limited": bool(self._auto_limited),
                     "state": cur_state,
                     "updated_at": time.time(),
                 }
@@ -1093,6 +1099,8 @@ class WholeBookCacher:
                 return
             if self._state == "done":
                 return
+            if self._state == "auto_limited":
+                return
             is_paused = (self._state == "paused")
             if not is_paused:
                 self._state = "caching"
@@ -1115,9 +1123,10 @@ class WholeBookCacher:
                 self._apply_priority_locked()
             total = self._total
         if total == 0:
+            done_state = self._completion_state()
             with self._lock:
-                self._state = "done"
-            self._save_progress("done")
+                self._state = done_state
+            self._save_progress(done_state)
             return
 
         if resume:
@@ -1144,12 +1153,12 @@ class WholeBookCacher:
                     self._next = 0
                     while self._next < total and self._next in self._completed:
                         self._next += 1
-                # 如果全部完成，直接标记 done
+                # 如果全部完成，直接标记 done（自动批次用 auto_limited）
                 with self._lock:
                     if self._next >= total:
-                        self._state = "done"
+                        self._state = self._completion_state()
                 if self._next >= total:
-                    self._save_progress("done")
+                    self._save_progress(self._state)
                     return
             else:
                 # 无持久化进度：从头开始，但仍通过 _file_exists 跳过已缓存文件
@@ -1185,8 +1194,10 @@ class WholeBookCacher:
                 self._active_workers = max(0, self._active_workers - (count - started))
 
     def pause(self):
-        self._pause_evt.clear()
         with self._lock:
+            if self._state not in ("caching", "paused"):
+                return
+            self._pause_evt.clear()
             if self._state == "caching":
                 self._state = "paused"
         self._save_progress("paused")
@@ -1205,9 +1216,11 @@ class WholeBookCacher:
         return self.status()
 
     def cancel(self):
-        self._cancelled.set()
-        self._pause_evt.set()
         with self._lock:
+            if self._state in ("done", "auto_limited", "cancelled"):
+                return
+            self._cancelled.set()
+            self._pause_evt.set()
             if self._state in ("caching", "paused"):
                 self._state = "cancelled"
         self._save_progress("cancelled")
@@ -1408,8 +1421,8 @@ class WholeBookCacher:
             if self._cancelled.is_set() or self._state != "caching":
                 return
             if self._done >= self._total:
-                self._state = "done"
-                final_state = "done"
+                self._state = self._completion_state()
+                final_state = self._state
             else:
                 # 本轮重试耗尽的失败句回到队列，点「继续」时能真正补跑
                 for idx in self._failed:
@@ -1515,10 +1528,15 @@ class WholeBookCacher:
             pass
         return total
 
+    def _completion_state(self):
+        """自动限章批次完成用 auto_limited，只有真正的整本/手动缓存才算 done。"""
+        return "auto_limited" if self._auto_limited else "done"
+
     def status(self):
         with self._lock:
             return {"state": self._state, "done": self._done, "total": self._total,
-                    "bytes_written": self._bytes_written}
+                    "bytes_written": self._bytes_written,
+                    "auto_limited": bool(self._auto_limited)}
 
 
 class SpeechController:
@@ -2041,37 +2059,53 @@ class SpeechController:
             return None
         return audio, self._cached_words(ci, off)
 
-    def _saved_chapter_selection(self, book, bid, voice, rate, is_external):
-        """读取上次 progress.json 里保存的章节子集（仅部分缓存时返回 set，全本/无记录返回 None）。"""
+    def _load_progress_data(self, book, bid, voice, rate, is_external):
+        """读取当前书/语音/语速目录的 progress.json；无记录或损坏返回 None。"""
         try:
+            if not self._tts_cache_dir or not book:
+                return None
             key = self._ensure_cache_key(bid, book)
             _vdir = _voice_cache_dir(voice, is_external, self._pron_version_for(bid))
             pp = os.path.join(self._tts_cache_dir, key, _vdir, rate_dir_key(rate),
                               "progress.json")
             with open(pp, "r", encoding="utf-8") as f:
                 data = json.load(f)
-            ch = data.get("chapters")
-            if not isinstance(ch, list) or not ch:
-                return None
-            s = set()
-            for x in ch:
-                try:
-                    i = int(x)
-                except Exception:
-                    continue
-                if 0 <= i < len(book.chapters):
-                    s.add(i)
-            if 0 < len(s) < len(book.chapters):
-                return s
+            return data if isinstance(data, dict) else None
         except Exception:
-            pass
+            return None
+
+    @staticmethod
+    def _progress_chapters_set(data, book):
+        """把 progress.json 里的 chapters 还原成有效章号集合；无/无效返回 None。"""
+        ch = (data or {}).get("chapters")
+        if not isinstance(ch, list) or not ch:
+            return None
+        s = set()
+        for x in ch:
+            try:
+                i = int(x)
+            except Exception:
+                continue
+            if 0 <= i < len(book.chapters):
+                s.add(i)
+        return s or None
+
+    def _saved_chapter_selection(self, book, bid, voice, rate, is_external):
+        """读取上次 progress.json 里保存的章节子集（仅部分缓存时返回 set，全本/无记录返回 None）。"""
+        data = self._load_progress_data(book, bid, voice, rate, is_external)
+        s = self._progress_chapters_set(data, book)
+        if s and 0 < len(s) < len(book.chapters):
+            return s
         return None
 
-    def start_book_cache(self, book, book_id, chapter_indices=None, resume=False):
+    def start_book_cache(self, book, book_id, chapter_indices=None, resume=False,
+                         auto_limited=False):
         """开启整本语音缓存（仅 Edge 后端），可按章节子集缓存。
 
         多书独立：每本书一个缓存器（keyed by book_id），第一本书缓存进行中
         也可以同时缓存第二本，互不干扰。resume=True 从持久化进度继续。
+        auto_limited=True 表示点播放自动触发的限章批次（最多 100 章），完成后状态为
+        auto_limited 而非 done；手动整本缓存不受此标记影响。
         返回状态 dict。
         """
         if self._backend not in ("edge", "external"):
@@ -2085,11 +2119,19 @@ class SpeechController:
             voice = self._external_voice if is_external else self._edge_voice
             rate = int(self._rate)
         # 续传但调用方没指定章节（如重启软件后点「继续上次」）：恢复上次保存的章节子集，
-        # 不能因为传入 None 就退回整本缓存。
+        # 不能因为传入 None 就退回整本缓存。自动限章批次如果已经下满，手动「继续」则
+        # 继续整本（见下），避免重复沿用已完成的 100 章子集。
         if resume and chapter_indices is None:
-            saved_sel = self._saved_chapter_selection(book, bid, voice, rate, is_external)
-            if saved_sel:
-                chapter_indices = saved_sel
+            saved_data = self._load_progress_data(book, bid, voice, rate, is_external)
+            if saved_data is not None:
+                saved_state = str(saved_data.get("state") or "")
+                saved_auto = bool(saved_data.get("auto_limited"))
+                if saved_auto and saved_state != "auto_limited":
+                    auto_limited = True
+                if not (saved_auto and saved_state == "auto_limited"):
+                    saved_sel = self._progress_chapters_set(saved_data, book)
+                    if saved_sel and len(saved_sel) < len(book.chapters):
+                        chapter_indices = saved_sel
         with self._book_cachers_lock:
             cacher = self._book_cachers.get(bid)
             if cacher is not None:
@@ -2101,8 +2143,8 @@ class SpeechController:
                 # 同书已暂停且要求续传且章节选择未变：直接恢复（保留内存进度）
                 if st["state"] == "paused" and resume and same_sel:
                     return cacher.resume()
-                # 同书已完成且章节选择未变：幂等返回完成状态
-                if st["state"] == "done" and same_sel:
+                # 同书已完成且章节选择未变：幂等返回完成状态（自动批次同样是完成态）
+                if st["state"] in ("done", "auto_limited") and same_sel:
                     return st
                 # 其余情况（章节选择变化 / 暂停后显式重来 / 取消后重来）：重建 cacher，
                 # 停掉旧 cacher 的待命 worker，保证任务列表与本次选择一致
@@ -2120,6 +2162,7 @@ class SpeechController:
                 cache_key=self._ensure_cache_key(bid, book),
                 budget=self._synth_budget,
                 pron_rules=pron_rules, pron_version=pron_version,
+                auto_limited=auto_limited,
             )
             self._book_cachers[bid] = cacher
         cacher.start(resume=resume)
@@ -2140,24 +2183,24 @@ class SpeechController:
         if active is not None:
             st = active.status()
             return {"done": st.get("done", 0), "total": st.get("total", 0),
-                    "state": st.get("state", "paused")}
-        # 回退：读 progress.json（已暂停的历史任务）
+                    "state": st.get("state", "paused"),
+                    "auto_limited": bool(st.get("auto_limited"))}
+        # 回退：直接读 progress.json（已暂停/已完成的历史任务，保留真实终态）
         if not self._tts_cache_dir or not book:
             return None
         with self._cv:
             voice = self._edge_voice
             rate = int(self._rate)
         try:
-            pron_rules, pron_version = self._pron_context(bid)
-            cacher = WholeBookCacher(book, book_id, self._tts_cache_dir, voice, rate, None,
-                                    cache_key=self._ensure_cache_key(bid, book),
-                                    pron_rules=pron_rules, pron_version=pron_version)
-            cacher._build_ready.wait(timeout=60)
-            prog = cacher._load_progress()
-            if prog is None:
+            data = self._load_progress_data(book, bid, voice, rate, False)
+            if not isinstance(data, dict):
                 return None
-            done, completed = prog
-            return {"done": done, "total": cacher._total, "state": "paused"}
+            return {
+                "done": int(data.get("done") or 0),
+                "total": int(data.get("total") or 0),
+                "state": str(data.get("state") or "paused"),
+                "auto_limited": bool(data.get("auto_limited")),
+            }
         except Exception:
             return None
 
@@ -2596,6 +2639,7 @@ class SpeechController:
                 "done": int(st.get("done", 0)),
                 "total": int(st.get("total", 0)),
                 "bytes_written": int(st.get("bytes_written", 0)),
+                "auto_limited": bool(st.get("auto_limited", False)),
                 "history": False,
             }
         root = os.path.join(self._tts_cache_dir or "", self.cache_key_for(bid))
@@ -2635,6 +2679,7 @@ class SpeechController:
             return None
         # 无 active 任务时不可能真的在缓存/构建：归一化为 paused
         st = best.get("state", "paused")
+        auto_lim = bool(best.get("auto_limited"))
         if st in ("caching", "building", "idle"):
             st = "paused"
         if st == "done":
@@ -2654,6 +2699,7 @@ class SpeechController:
             "done": int(best.get("done", 0)),
             "total": int(best.get("total", 0)),
             "bytes_written": 0,
+            "auto_limited": auto_lim,
             "history": True,
         }
 
@@ -2811,12 +2857,13 @@ class SpeechController:
             return False
 
     def _auto_start_book_cache(self, book, ci, off):
-        """点播放自动确保「当前章→全书末」整本缓存任务在跑（已缓存句跳过）。
+        """点播放自动缓存：当前章起最多 AUTO_CACHE_CHAPTER_LIMIT 章，批次完成后不再自动扩展。
 
-        - 正在同范围/更大范围缓存 → 只把当前朗读位置优先；
-        - 暂停中同范围 → 恢复并优先当前句；
-        - 已完成同范围 → 直接靠磁盘缓存播放；
-        - 范围不够（往回跳到更早章）/语音语速变了/已取消 → 重建对应范围的任务。
+        - 正在跑/暂停的自动批次 → 只优先当前句（若在当前批次内）或恢复，不重开新范围；
+        - 自动批次已完成 → 直接复用磁盘缓存，再次点播放不再自动下新批次；
+        - 手动整本/全范围缓存仍在跑或完成 → 沿用旧逻辑优先或复用；
+        - 无任务：按当前章起最多 100 章创建自动批次；除从第 0 章起且覆盖全书外，
+          自动批次标记 auto_limited，完成后不冒充整本缓存完成。
         """
         with self._cv:
             backend = self._backend
@@ -2836,41 +2883,87 @@ class SpeechController:
             return
         ci = max(0, min(int(ci), n - 1))
         bid = str(getattr(self, "_book_id", None) or "book")
-        need = set(range(ci, n))
+        end = min(n, ci + AUTO_CACHE_CHAPTER_LIMIT)
+        need = set(range(ci, end))
+        auto_limited = not (ci == 0 and end >= n)
         with self._book_cachers_lock:
             cacher = self._book_cachers.get(bid)
         if cacher is not None:
-            try:
-                st = str(cacher.status().get("state") or "")
-            except Exception:
-                st = "cancelled"
-            cov = getattr(cacher, "_chapter_indices", None)
-            try:
-                covers = (cov is None) or need.issubset(set(cov))
-            except Exception:
-                covers = False
-            if covers and self._same_cache_voice(cacher, voice, rate, is_external):
-                if st in ("building", "caching"):
+            same_voice = self._same_cache_voice(cacher, voice, rate, is_external)
+            if same_voice:
+                try:
+                    st = str(cacher.status().get("state") or "")
+                except Exception:
+                    st = "cancelled"
+                cov = getattr(cacher, "_chapter_indices", None)
+                is_auto = bool(getattr(cacher, "_auto_limited", False))
+                if is_auto:
+                    # 自动限章批次无论用户跳到哪一章，都只跑完/恢复原来这批，不扩大范围
+                    if st in ("done", "auto_limited"):
+                        return
+                    if st in ("building", "caching", "paused"):
+                        try:
+                            if cov is not None and ci in cov:
+                                cacher.prioritize_from(ci, int(off))
+                        except Exception:
+                            pass
+                        if st == "paused":
+                            try:
+                                cacher.resume()
+                            except Exception:
+                                pass
+                        return
+                else:
                     try:
-                        cacher.prioritize_from(ci, int(off))
+                        covers = (cov is None) or need.issubset(set(cov))
                     except Exception:
-                        pass
-                    return
-                if st == "paused":
-                    try:
-                        cacher.prioritize_from(ci, int(off))
-                        cacher.resume()
-                    except Exception:
-                        pass
-                    return
-                if st == "done":
-                    return
+                        covers = False
+                    if covers:
+                        if st in ("building", "caching"):
+                            try:
+                                cacher.prioritize_from(ci, int(off))
+                            except Exception:
+                                pass
+                            return
+                        if st == "paused":
+                            try:
+                                cacher.prioritize_from(ci, int(off))
+                                cacher.resume()
+                            except Exception:
+                                pass
+                            return
+                        if st == "done":
+                            return
             # 范围/语音语速不一致或已取消：结束旧任务，按新范围新建
             try:
                 cacher.cancel()
             except Exception:
                 pass
-        self.start_book_cache(book, bid, need, resume=True)
+        # 重启后/当前没有内存缓存器：先看当前语音语速目录里是否已有自动批次进度。
+        # 已下满 → 不再自动开下一批；未下完 → 只恢复原批次（保持原 100 章范围）。
+        saved = self._load_progress_data(book, bid, voice, rate, is_external)
+        if saved is not None and bool(saved.get("auto_limited")):
+            saved_state = str(saved.get("state") or "")
+            try:
+                saved_done = int(saved.get("done") or 0)
+                saved_total = int(saved.get("total") or 0)
+            except Exception:
+                saved_done = saved_total = 0
+            if saved_state == "auto_limited" or (saved_total > 0 and saved_done >= saved_total):
+                return
+            if saved_state != "cancelled":
+                saved_ch = self._progress_chapters_set(saved, book)
+                if saved_ch is None:
+                    return
+                self.start_book_cache(book, bid, saved_ch, resume=True, auto_limited=True)
+                c2 = self._cacher_for(bid)
+                if c2 is not None and ci in saved_ch:
+                    try:
+                        c2.prioritize_from(ci, int(off))
+                    except Exception:
+                        pass
+                return
+        self.start_book_cache(book, bid, need, resume=True, auto_limited=auto_limited)
         c2 = self._cacher_for(bid)
         if c2 is not None:
             try:
@@ -2879,7 +2972,8 @@ class SpeechController:
                 pass
 
     def resume_book_cache_task(self, book_id, book, voice, rate,
-                               chapter_indices=None, is_external=False):
+                               chapter_indices=None, is_external=False,
+                               auto_limited=False):
         """启动时自动续传某个已有进度的整本缓存任务（按 progress.json 还原的参数）。"""
         voice = str(voice or "")
         if not voice or voice.startswith("ext:"):
@@ -2901,6 +2995,7 @@ class SpeechController:
                 cache_key=self._ensure_cache_key(bid, book),
                 budget=self._synth_budget,
                 pron_rules=pron_rules, pron_version=pron_version,
+                auto_limited=auto_limited,
             )
             self._book_cachers[bid] = cacher
         cacher.start(resume=True)

@@ -43,7 +43,7 @@ from .constants import (
     _copy_files_to_clipboard,
 )
 from .skin import (RoundButton, apply_app_theme, install_skin_watcher,
-                   make_skin_scrollbar, RoundedEntry, resolve_palette)
+                   make_skin_scrollbar, resolve_palette)
 
 
 def apply_window_icon(root, ico_path):
@@ -541,20 +541,19 @@ class NovelReaderBase:
         except Exception:
             pass
     def _center_window(self, win):
-        """把弹窗移动到屏幕正中间（不改变窗口大小）。"""
+        """按内容适配后把弹窗居中（只放大不缩小，避免裁掉底部按钮）。"""
         try:
-            import re as _re
-            win.update_idletasks()
-            geo = win.geometry()
-            m = _re.match(r"(\d+)x(\d+)", geo)
-            if m:
-                w, h = int(m.group(1)), int(m.group(2))
-            else:
-                w, h = win.winfo_reqwidth(), win.winfo_reqheight()
-            sw, sh = win.winfo_screenwidth(), win.winfo_screenheight()
-            x = max(0, (sw - w) // 2)
-            y = max(0, (sh - h) // 2)
-            win.geometry(f"+{x}+{y}")
+            _dpi.fit_window(win, center=True, grow_only=True, grow_w=False)
+            # 动态卡片/换行文本常在 after_idle 后才最终定高，补两次兜底适配
+            for delay in (60, 180):
+                win.after(delay, lambda w=win: self._refit_popup(w))
+        except Exception:
+            pass
+
+    def _refit_popup(self, win):
+        try:
+            if win.winfo_exists():
+                _dpi.fit_window(win, center=True, grow_only=True, grow_w=False)
         except Exception:
             pass
     def _build_ui(self):
@@ -616,19 +615,7 @@ class NovelReaderBase:
                                   command=self._open_cache_folder)
         shelf_header.pack(fill="x")
 
-        # 搜索框 + 视图/筛选工具条
-        shelf_tools = tk.Frame(left, bg=_sh_pal["bg"])
-        shelf_tools.pack(fill="x", pady=(_dpi.px(left, 4), _dpi.px(left, 2)))
-        self.shelf_search_var = tk.StringVar()
-        self.shelf_search_entry = RoundedEntry(
-            shelf_tools, textvariable=self.shelf_search_var, palette=_sh_pal,
-            height=30, font=("微软雅黑", 9))
-        self.shelf_search_entry.pack(fill="x")
-        try:
-            self.shelf_search_entry.entry.bind("<KeyRelease>", self._on_shelf_filter_changed)
-        except Exception:
-            pass
-        self._shelf_view = "grid"          # 默认封面网格，可切回列表
+        self._shelf_view = "list"          # 默认列表视图（v2.4.5），可一键切到封面网格
         self._shelf_status_filter = "all"
         self._shelf_tag_filter = ""
         self._shelf_series_filter = ""
@@ -646,7 +633,7 @@ class NovelReaderBase:
             self._shelf_filter_btns[code] = b
         toggle_row = tk.Frame(left, bg=_sh_pal["bg"])
         toggle_row.pack(fill="x", pady=(0, _dpi.px(left, 4)))
-        self._shelf_view_btn = RoundButton(toggle_row, text=_T("列表"), height=26, padx=10,
+        self._shelf_view_btn = RoundButton(toggle_row, text=_T("封面"), height=26, padx=10,
                                            font=("微软雅黑", 8),
                                            command=self._toggle_shelf_view_mode)
         self._shelf_view_btn.pack(side="left")
@@ -749,8 +736,11 @@ class NovelReaderBase:
                     stretch=True, height=30, padx=8).pack(
             side="left", fill="x", expand=True, pady=2, padx=(2, 2))
         shelf_body.pack(fill="both", expand=True, pady=(0, 4))
-        self.shelf_grid.pack(side="left", fill="both", expand=True)
-        self._shelf_grid_sb.pack(side="right", fill="y")
+        if getattr(self, "_shelf_view", "list") == "list":
+            self._shelf_list_frame.pack(side="left", fill="both", expand=True)
+        else:
+            self.shelf_grid.pack(side="left", fill="both", expand=True)
+            self._shelf_grid_sb.pack(side="right", fill="y")
         self._shelf_visible = False
 
         read_frame = tk.Frame(self._inner_paned)

@@ -494,12 +494,7 @@ class PronunciationMixin:
                     height=32, padx=18, font=("微软雅黑", 10)).pack(side="right")
 
         _refresh()
-        top.update_idletasks()
-        try:
-            w = max(P(620), top.winfo_reqwidth())
-            h = max(P(520), top.winfo_reqheight())
-            top.geometry(f"{int(w)}x{int(h)}")
-        except Exception:
-            pass
+        # 统一走 dpi.fit_window：先同步 RoundedCard 高度再按内容定尺寸并限制屏幕范围
+        _dpi.fit_window(top, min_w=P(620), min_h=P(520), center=True)
         self._center_window(top)
         top.bind("<Escape>", lambda e: top.destroy())

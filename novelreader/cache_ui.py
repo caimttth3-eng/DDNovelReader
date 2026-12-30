@@ -597,10 +597,10 @@ class CacheMixin:
                     except Exception:
                         continue
                     state = str(data.get("state") or "")
-                    # 只续跑有进度且未完成的；已完成 / 用户手动停止(cancelled)不自动跑
+                    # 只续跑有进度且未完成的；已完成 / 自动批次完成 / 用户手动停止(cancelled)不自动跑
                     if done <= 0 or total <= 0 or done >= total:
                         continue
-                    if state in ("done", "cancelled"):
+                    if state in ("done", "auto_limited", "cancelled"):
                         continue
                     voice = str(data.get("voice") or "").strip()
                     if not voice or voice.startswith("ext:"):
@@ -610,6 +610,7 @@ class CacheMixin:
                         continue
                     cp = {"key": key, "dir": rd, "voice": voice, "voice_dir": v,
                           "rate_raw": rate_raw, "chapters": data.get("chapters"),
+                          "auto_limited": bool(data.get("auto_limited")),
                           "done": done, "total": total, "state": state,
                           "updated_at": float(data.get("updated_at") or 0)}
                     old = cands.get(key)
@@ -737,7 +738,8 @@ class CacheMixin:
                 try:
                     st = self.tts.resume_book_cache_task(
                         bid, book, c["voice"], c["rate"], c["chapter_indices"],
-                        is_external=c["is_external"])
+                        is_external=c["is_external"],
+                        auto_limited=bool(c.get("auto_limited")))
                 except Exception:
                     continue
                 if not st or str(st.get("state")) not in ("building", "caching"):

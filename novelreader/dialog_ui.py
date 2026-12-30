@@ -41,11 +41,36 @@ from .constants import (
 
 class DialogMixin:
     """弹窗：关于 / 皮肤选择 / 邮箱复制 / 定时停止 / 百分比跳转"""
-    def _open_settings_menu(self, event=None):
+    def _ensure_settings_icons(self):
+        """加载设置面板线性图标（透明 PNG，按菜单样式染成浅蓝色）。"""
+        if not getattr(self, "_settings_icons", None):
+            self._settings_icons = {}
+
+        def _icon_path(name):
+            _base = getattr(sys, "_MEIPASS", os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+            return os.path.join(_base, "assets", "icons", name + ".png")
+
+        for _n in ("cache", "engine", "sync", "stats", "word", "title", "auto_resume",
+                   "pronunciation", "switch", "mcp", "window", "keyboard", "changelog", "about"):
+            if _n not in self._settings_icons:
+                try:
+                    _p = _icon_path(_n)
+                    try:
+                        from PIL import Image, ImageTk
+                        _pil = Image.open(_p).convert("RGBA")
+                        _tint = Image.new("RGBA", _pil.size, (198, 211, 245, 255))
+                        _tint.putalpha(_pil.getchannel("A"))
+                        self._settings_icons[_n] = ImageTk.PhotoImage(_tint)
+                    except Exception:
+                        self._settings_icons[_n] = tk.PhotoImage(file=_p)
+                except Exception:
+                    self._settings_icons[_n] = None
+
+    def _open_settings_menu(self, event=None, anchor=None):
         """主界面「设置」按钮：在按钮/鼠标下方弹出纵向列表面板（方案 C）。
 
-        四入口：缓存管理 / 快捷键说明 / 更新记录 / 关于，每行带图标与小注，
-        hover 高亮整行，点击主界面任意处自动收起。
+        每行带图标与小注，hover 高亮整行，点击主界面任意处自动收起；
+        四个开关（逐词高亮/记住窗口/朗读章节名/启动自动续传缓存）收进「功能开关」子菜单。
         """
         self._close_settings_panel()
         _c = UI_THEMES.get(self.settings.get("ui_theme", DEFAULT_UI_THEME),
@@ -70,58 +95,24 @@ class DialogMixin:
         box = tk.Frame(outer, bg=_card_bg, highlightbackground=_border, highlightthickness=1)
         box.pack()
 
-        # 加载 4 枚线性图标（透明 PNG，随主题背景）
-        if not getattr(self, "_settings_icons", None):
-            self._settings_icons = {}
-
-        def _icon_path(name):
-            _base = getattr(sys, "_MEIPASS", os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-            return os.path.join(_base, "assets", "icons", name + ".png")
-
-        for _n in ("cache", "engine", "sync", "stats", "word", "window", "keyboard", "changelog", "about"):
-            if _n not in self._settings_icons:
-                try:
-                    _p = _icon_path(_n)
-                    try:
-                        from PIL import Image, ImageTk
-                        _pil = Image.open(_p).convert("RGBA")
-                        _tint = Image.new("RGBA", _pil.size, (198, 211, 245, 255))
-                        _tint.putalpha(_pil.getchannel("A"))
-                        self._settings_icons[_n] = ImageTk.PhotoImage(_tint)
-                    except Exception:
-                        self._settings_icons[_n] = tk.PhotoImage(file=_p)
-                except Exception:
-                    self._settings_icons[_n] = None
+        self._ensure_settings_icons()
 
         entries = [
+            # 四个开关收进子菜单（置顶 + 右侧展开箭头，方便辨识）：
+            # 逐词高亮 / 记住窗口 / 朗读章节名 / 启动自动续传缓存
+            ("switch", _T("功能开关"), _T("高亮/窗口/朗读/续传"), self._open_feature_switches_menu, True),
             ("cache", _T("缓存管理"), _T("正文/音频"), self._show_cache_manager_dialog),
             ("engine", _T("语音引擎"), _T("外部TTS"), self._show_engines_dialog),
             ("sync", _T("数据同步"), _T("云端/局域网"), self._show_sync_dialog),
             ("stats", _T("阅读统计"), _T("时长/字数"), self._show_stats_dialog),
-            # 逐词高亮：点一下即切换开/关（仅 Edge 语音有词级时间轴）
-            ("word", _T("逐词高亮"),
-             _T("开") if self.settings.get("word_highlight", True) else _T("关"),
-             self._toggle_word_highlight),
-            # 窗口记忆：主窗口与桌面模式的尺寸/位置（点一下即切换开/关）
-            ("window", _T("记住窗口"),
-             _T("开") if self.settings.get("remember_windows", False) else _T("关"),
-             self._toggle_remember_windows),
-            # 章节名朗读：每章开头把章节名读出来（点一下即切换开/关）
-            ("word", _T("朗读章节名"),
-             _T("开") if self.settings.get("tts_read_title", True) else _T("关"),
-             self._toggle_read_title),
-            # 启动自动续传缓存：程序启动后后台自动续跑有进度的整本缓存（点一下即切换开/关）
-            ("cache", _T("启动自动续传缓存"),
-             _T("开") if self.settings.get("tts_auto_resume_cache", True) else _T("关"),
-             self._toggle_auto_resume_cache),
-            ("word", _T("朗读纠音"), _T("词典/改音"), self._show_pronunciation_dialog),
-            ("engine", _T("MCP 接口"), _T("AI 调用"), self._show_mcp_dialog),
+            ("pronunciation", _T("朗读纠音"), _T("词典/改音"), self._show_pronunciation_dialog),
+            ("mcp", _T("MCP 接口"), _T("AI 调用"), self._show_mcp_dialog),
             ("keyboard", _T("快捷键说明"), _T("Ctrl/±"), self._show_shortcuts_dialog),
             ("changelog", _T("更新记录"), _T("版本历史"), self._show_changelog_dialog),
             ("about", _T("关于"), _T("版本/作者"), self._show_about),
         ]
 
-        def _make_row(icon, title, note, cmd):
+        def _make_row(icon, title, note, cmd, arrow=False):
             row = tk.Frame(box, bg=_card_bg, cursor="hand2")
             row.pack(fill="x")
             _img = self._settings_icons.get(icon)
@@ -133,6 +124,10 @@ class DialogMixin:
                 _icon_lbl.pack(side="left", padx=(12, 8), pady=8)
             tk.Label(row, text=title, font=("微软雅黑", 10, "bold"),
                      bg=_card_bg, fg=_main_fg).pack(side="left", pady=8)
+            if arrow:
+                # 子菜单展开箭头（置于最右侧，先 pack 的 side=right 在最右边）
+                tk.Label(row, text="›", font=("微软雅黑", 13, "bold"),
+                         bg=_card_bg, fg=_sub_fg).pack(side="right", padx=(0, 10), pady=4)
             tk.Label(row, text=note, font=("微软雅黑", 8),
                      bg=_card_bg, fg=_sub_fg).pack(side="right", padx=12, pady=8)
             children = list(row.winfo_children())
@@ -159,7 +154,9 @@ class DialogMixin:
         for it in entries:
             _make_row(*it)
 
-        if event is not None:
+        if anchor is not None:
+            x, y = anchor
+        elif event is not None:
             x, y = event.x_root, event.y_root
         else:
             x, y = self.root.winfo_pointerx(), self.root.winfo_pointery()
@@ -173,6 +170,144 @@ class DialogMixin:
         panel.geometry(f"+{x}+{y}")
 
         self._settings_panel = panel
+        self._settings_anchor = (int(x), int(y))
+        self._settings_panel_close_id = self.root.bind(
+            "<Button-1>", lambda _e: self._close_settings_panel(), add="+")
+
+    def _open_feature_switches_menu(self, event=None, anchor=None):
+        """设置 → 功能开关子菜单：逐词高亮 / 记住窗口 / 朗读章节名 / 启动自动续传缓存。
+
+        点击任意开关即切换开/关并停留在子菜单（刷新开/关字样），可连续切换；
+        底部「返回设置」回主菜单。"""
+        self._close_settings_panel()
+        if anchor is None:
+            anchor = getattr(self, "_settings_anchor", None)
+        if anchor is not None:
+            x, y = anchor
+        elif event is not None:
+            x, y = event.x_root, event.y_root
+        else:
+            x, y = self.root.winfo_pointerx(), self.root.winfo_pointery()
+        x, y = int(x), int(y)
+
+        _c = UI_THEMES.get(self.settings.get("ui_theme", DEFAULT_UI_THEME),
+                            UI_THEMES[DEFAULT_UI_THEME])
+        _bg = _c["bg"]
+        _card_bg = _c["card"]
+        _border = _c["border"]
+        _hover = _c["hover"]
+        _main_fg = _c["title"]
+        _sub_fg = _c["muted"]
+
+        panel = tk.Toplevel(self.root)
+        panel.overrideredirect(True)
+        panel.configure(bg=_bg)
+        try:
+            panel.attributes("-topmost", True)
+        except Exception:
+            pass
+        outer = tk.Frame(panel, bg=_bg, padx=4, pady=4)
+        outer.pack()
+        box = tk.Frame(outer, bg=_card_bg, highlightbackground=_border, highlightthickness=1)
+        box.pack()
+
+        self._ensure_settings_icons()
+
+        def _make_row(icon, title, note, cmd):
+            row = tk.Frame(box, bg=_card_bg, cursor="hand2")
+            row.pack(fill="x")
+            _img = self._settings_icons.get(icon)
+            if _img is not None:
+                tk.Label(row, image=_img, bg=_card_bg).pack(side="left", padx=(12, 8), pady=7)
+            else:
+                tk.Label(row, text="•", font=("微软雅黑", 13), bg=_card_bg).pack(side="left", padx=(12, 8), pady=8)
+            tk.Label(row, text=title, font=("微软雅黑", 10, "bold"),
+                     bg=_card_bg, fg=_main_fg).pack(side="left", pady=8)
+            tk.Label(row, text=note, font=("微软雅黑", 8),
+                     bg=_card_bg, fg=_sub_fg).pack(side="right", padx=12, pady=8)
+            children = list(row.winfo_children())
+
+            def _enter(_e):
+                row.configure(bg=_hover)
+                for w in children:
+                    w.configure(bg=_hover)
+
+            def _leave(_e):
+                row.configure(bg=_card_bg)
+                for w in children:
+                    w.configure(bg=_card_bg)
+
+            def _click(_e=None):
+                try:
+                    cmd()
+                except Exception:
+                    pass
+                # 切换后刷新子菜单（保持打开，开/关字样同步）
+                try:
+                    self.root.after(10, lambda: self._open_feature_switches_menu(anchor=(x, y)))
+                except Exception:
+                    pass
+
+            for w in [row] + children:
+                w.bind("<Enter>", _enter)
+                w.bind("<Leave>", _leave)
+                w.bind("<Button-1>", _click)
+
+        entries = [
+            ("word", _T("逐词高亮"),
+             _T("开") if self.settings.get("word_highlight", True) else _T("关"),
+             self._toggle_word_highlight),
+            ("window", _T("记住窗口"),
+             _T("开") if self.settings.get("remember_windows", False) else _T("关"),
+             self._toggle_remember_windows),
+            ("title", _T("朗读章节名"),
+             _T("开") if self.settings.get("tts_read_title", True) else _T("关"),
+             self._toggle_read_title),
+            ("auto_resume", _T("启动自动续传缓存"),
+             _T("开") if self.settings.get("tts_auto_resume_cache", True) else _T("关"),
+             self._toggle_auto_resume_cache),
+        ]
+        for it in entries:
+            _make_row(*it)
+
+        # 底部：返回主设置菜单
+        back = tk.Frame(box, bg=_card_bg, cursor="hand2")
+        back.pack(fill="x")
+        _back_lbl = tk.Label(back, text="← " + _T("返回设置"),
+                             font=("微软雅黑", 9), bg=_card_bg, fg=_sub_fg, anchor="w")
+        _back_lbl.pack(side="left", padx=14, pady=7)
+
+        def _back_enter(_e):
+            back.configure(bg=_hover)
+            _back_lbl.configure(bg=_hover)
+
+        def _back_leave(_e):
+            back.configure(bg=_card_bg)
+            _back_lbl.configure(bg=_card_bg)
+
+        def _back_click(_e=None):
+            self._close_settings_panel()
+            try:
+                self.root.after(10, lambda: self._open_settings_menu(anchor=(x, y)))
+            except Exception:
+                pass
+
+        for w in (back, _back_lbl):
+            w.bind("<Enter>", _back_enter)
+            w.bind("<Leave>", _back_leave)
+            w.bind("<Button-1>", _back_click)
+
+        panel.update_idletasks()
+        _w, _h = panel.winfo_reqwidth(), panel.winfo_reqheight()
+        _sw, _sh = panel.winfo_screenwidth(), panel.winfo_screenheight()
+        if x + _w > _sw - 8:
+            x = _sw - _w - 8
+        if y + _h > _sh - 8:
+            y = _sh - _h - 8
+        panel.geometry(f"+{x}+{y}")
+
+        self._settings_sub_panel = panel
+        self._settings_anchor = (int(x), int(y))
         self._settings_panel_close_id = self.root.bind(
             "<Button-1>", lambda _e: self._close_settings_panel(), add="+")
 
@@ -233,13 +368,15 @@ class DialogMixin:
         self._flash_status(_T("已开启启动自动续传缓存") if new else _T("已关闭启动自动续传缓存"))
 
     def _close_settings_panel(self):
-        """收起设置列表面板，并解除主窗口的点击监听。"""
-        if getattr(self, "_settings_panel", None) is not None:
-            try:
-                self._settings_panel.destroy()
-            except Exception:
-                pass
-            self._settings_panel = None
+        """收起设置列表面板（含功能开关子菜单），并解除主窗口的点击监听。"""
+        for attr in ("_settings_panel", "_settings_sub_panel"):
+            p = getattr(self, attr, None)
+            if p is not None:
+                try:
+                    p.destroy()
+                except Exception:
+                    pass
+                setattr(self, attr, None)
         cid = getattr(self, "_settings_panel_close_id", None)
         if cid:
             try:

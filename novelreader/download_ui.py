@@ -124,22 +124,50 @@ class DownloadMixin:
         tree.heading("status", text=_T("状态"))
         tree.heading("progress", text=_T("进度"))
         tree.heading("size", text=_T("缓存大小"))
-        tree.column("title", width=280, anchor="w")
-        tree.column("status", width=90, anchor="center")
-        tree.column("progress", width=230, anchor="center")
-        tree.column("size", width=110, anchor="center")
-        sb = make_skin_scrollbar(frame, tree.yview)
+        tree.column("title", width=250, anchor="w")
+        tree.column("status", width=85, anchor="center")
+        tree.column("progress", width=300, anchor="center")
+        tree.column("size", width=100, anchor="center")
+
+        def _tree_yview(*args):
+            tree.yview(*args)
+            try:
+                self._cache_prog_overlay.schedule()
+            except Exception:
+                pass
+
+        sb = make_skin_scrollbar(frame, _tree_yview)
         tree.configure(yscrollcommand=sb.set)
         tree.pack(side="left", fill="both", expand=True)
         sb.pack(side="right", fill="y")
         tree.tag_configure("caching", foreground="#1a6bbd")
         tree.tag_configure("paused", foreground="#c0392b")
         tree.tag_configure("done", foreground="#1a7a3a")
+        tree.tag_configure("limited", foreground="#1a7a3a")
         tree.tag_configure("building", foreground="#8a6d00")
         tree.tag_configure("cur", background="#e6effb")
         tree.bind("<Double-1>", lambda e: self._cache_mgr_open_selected())
         tree.bind("<Button-3>", self._cache_mgr_menu)
         self._cache_tree = tree
+        self._cache_prog_data = {}
+        # 进度列：Canvas 叠加绘制圆角渐变胶囊进度条（青→紫）+ 右侧文字
+        try:
+            from .progress_overlay import TreeProgressOverlay
+
+            def _prog_menu_cb(_iid, ev):
+                from types import SimpleNamespace
+                ov = getattr(self, "_cache_prog_overlay", None)
+                self._cache_mgr_menu(SimpleNamespace(
+                    x=ev.x + (ov.col_x if ov is not None else 0),
+                    y=ev.y + (ov.offset_y if ov is not None else 0),
+                    x_root=ev.x_root, y_root=ev.y_root))
+
+            self._cache_prog_overlay = TreeProgressOverlay(
+                self, tree, frame, "progress",
+                on_double=lambda _iid: self._cache_mgr_open_selected(),
+                on_menu=_prog_menu_cb)
+        except Exception:
+            self._cache_prog_overlay = None
 
         ops = tk.Frame(win)
         ops.pack(fill="x", padx=12, pady=6)
@@ -189,6 +217,7 @@ class DownloadMixin:
 
         self._cache_mgr_refresh_rows()
         win.protocol("WM_DELETE_WINDOW", win.destroy)
+        win.after(80, lambda: getattr(self, "_cache_prog_overlay", None) and self._cache_prog_overlay.schedule())
         win.after(400, self._cache_mgr_tick, win)
     @staticmethod
     def _cache_bar_str(pct, width=20):
@@ -226,6 +255,8 @@ class DownloadMixin:
             return _T(_T("⏸ 已暂停")), "paused", st
         if state == "done":
             return _T("✔ 已完成"), "done", st
+        if state == "auto_limited":
+            return _T("✔ 自动缓存完成"), "limited", st
         if state == "cancelled":
             return _T("已取消"), "", st
         return _T("未开始"), "", st
@@ -234,10 +265,19 @@ class DownloadMixin:
         if st and st.get("total"):
             d, t = st["done"], st["total"]
             pct = (d / t * 100) if t else 0
-            prog_s = f"{pct:.0f}% {self._cache_bar_str(pct)} · {d}/{t}"
+            prog_s = ""  # 进度列由叠加 Canvas 绘制（胶囊进度条 + 文字）
+            prog_payload = (pct, f"{pct:.0f}% · {d}/{t}")
         else:
             size0 = self.tts.tts_cache_size(bid)
-            prog_s = _T("已缓存 {size}").format(size=self._format_bytes(size0)) if size0 else "-"
+            txt = _T("已缓存 {size}").format(size=self._format_bytes(size0)) if size0 else "-"
+            prog_s = ""
+            prog_payload = (None, txt)
+        try:
+            if not hasattr(self, "_cache_prog_data"):
+                self._cache_prog_data = {}
+            self._cache_prog_data[bid] = prog_payload
+        except Exception:
+            pass
         size = self.tts.tts_cache_size(bid)
         size_s = self._format_bytes(size) if size else "-"
         title = meta.get("title") or os.path.basename(meta.get("path", ""))
@@ -251,6 +291,12 @@ class DownloadMixin:
             vals, tag = self._cache_mgr_row_values(bid, meta)
             tree.insert("", "end", iid=bid, values=vals, tags=(tag,))
         self._cache_mgr_update_status()
+        try:
+            ov = getattr(self, "_cache_prog_overlay", None)
+            if ov is not None:
+                ov.set_data(getattr(self, "_cache_prog_data", {}))
+        except Exception:
+            pass
     def _cache_mgr_update_status(self):
         try:
             books = self.storage.all_books()
@@ -283,6 +329,9 @@ class DownloadMixin:
                 tree.item(bid, values=vals, tags=(tag,))
             self._cache_mgr_update_status()
             self._cache_mgr_update_ops_btn()
+            ov = getattr(self, "_cache_prog_overlay", None)
+            if ov is not None:
+                ov.set_data(getattr(self, "_cache_prog_data", {}))
         except Exception:
             pass
         try:
@@ -366,7 +415,9 @@ class DownloadMixin:
                 return False
             total = int(st.get("total", 0) or 0)
             done = int(st.get("done", 0) or 0)
-            return total > 0 and done >= total and st.get("state") in ("done", "paused")
+            return (total > 0 and done >= total
+                    and st.get("state") in ("done", "paused")
+                    and not bool(st.get("auto_limited")))
         except Exception:
             return False
     def _cache_mgr_update_ops_btn(self):
@@ -1007,6 +1058,8 @@ class DownloadMixin:
                     self._cache_prog.configure(text=_T("已暂停 {done}/{total}（{pct}%）").format(done=done, total=total, pct=f"{pct:.1f}"))
                 elif state == "done":
                     self._cache_prog.configure(text=_T("全部完成：共 {done}/{total} 句").format(done=done, total=total))
+                elif state == "auto_limited":
+                    self._cache_prog.configure(text=_T("自动缓存完成 {done}/{total} 句").format(done=done, total=total))
                 elif state == "cancelled":
                     self._cache_prog.configure(text=_T(_T("已取消")))
                 else:

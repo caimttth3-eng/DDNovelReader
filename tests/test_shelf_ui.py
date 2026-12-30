@@ -74,25 +74,27 @@ def main():
     root.update_idletasks()
     root.update()
 
-    check("默认网格视图", getattr(app, "_shelf_view", "") == "grid")
+    check("默认列表视图", getattr(app, "_shelf_view", "") == "list")
+    check("默认不显示封面网格", not app.shelf_grid.winfo_ismapped())
+    check("列表视图可见", app._shelf_list_frame.winfo_ismapped())
+    check("切换按钮显示封面", app._shelf_view_btn.cget("text") == "封面")
     check("网格存在", hasattr(app, "shelf_grid"))
-    check("网格绘制卡片", len(app.shelf_grid.find_withtag("shelf_card")) >= 3 * 6,
-          f"items={len(app.shelf_grid.find_withtag('shelf_card'))}")
     check("列表兼容同步", len(app.shelf_tree.get_children()) == 3)
-    check("搜索框存在", hasattr(app, "shelf_search_entry"))
+    check("搜索框已移除", not hasattr(app, "shelf_search_entry"))
 
-    # 搜索
-    app.shelf_search_var.set("星火")
-    app._refresh_bookshelf()
-    root.update_idletasks()
-    check("搜索过滤", list(app._shelf_visible_bids) == ["b1"], str(app._shelf_visible_bids))
-    app.shelf_search_var.set("")
+    # 状态筛选
     app._set_shelf_status_filter("done")
     root.update_idletasks()
     check("状态筛选", list(app._shelf_visible_bids) == ["b2"], str(app._shelf_visible_bids))
     app._set_shelf_status_filter("all")
 
-    # 点击选中（直接调用事件对象）
+    # 点击选中（直接调用事件对象）——先切到封面网格再测卡片选中
+    app._toggle_shelf_view_mode()
+    root.update_idletasks()
+    root.update()
+    check("切到网格视图", app._shelf_view == "grid")
+    check("网格绘制卡片", len(app.shelf_grid.find_withtag("shelf_card")) >= 3 * 6,
+          f"items={len(app.shelf_grid.find_withtag('shelf_card'))}")
     ev = type("E", (), {"x": 0, "y": 0, "state": 0})()
     # 通过卡片标签定位第一个卡片中心
     items = app.shelf_grid.find_withtag("shelf_card")
@@ -108,10 +110,12 @@ def main():
     # 视图切换
     app._toggle_shelf_view_mode()
     root.update_idletasks()
-    check("切到列表视图", app._shelf_view == "list")
+    check("切回列表视图", app._shelf_view == "list")
     app._toggle_shelf_view_mode()
     root.update_idletasks()
-    check("切回网格视图", app._shelf_view == "grid")
+    check("再切到网格视图", app._shelf_view == "grid")
+    app._toggle_shelf_view_mode()
+    root.update_idletasks()
 
     # 进度更新不重绘整页
     app._update_shelf_progress("b1", 88)
