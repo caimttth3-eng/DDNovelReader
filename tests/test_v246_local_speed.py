@@ -250,6 +250,8 @@ try:
         i18n.set_lang(lang)
         val = i18n.T("本地语速")
         check("语言 %s 有「本地语速」翻译" % lang, val and val != "本地语速", val)
+        rval = i18n.T("请求语速")
+        check("语言 %s 有「请求语速」翻译" % lang, rval and rval != "请求语速", rval)
     i18n.set_lang("zh")
 
     print("[7] 主界面滑条接线")

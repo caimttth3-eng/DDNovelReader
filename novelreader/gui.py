@@ -1087,7 +1087,7 @@ class NovelReaderBase:
         self._status_timer = None
 
         _vsep(row3, padx=8)
-        _lbl(row3, "语速")
+        _lbl(row3, "请求语速")
         self.rate_var = tk.DoubleVar(value=200)
         # 语速用真实倍数标注（0.50×~2.00×）：Edge 实测倍数 ≈ rate/200，上限就是 +100%(2.00×)
         self.rate_scale = ttk.Scale(row3, from_=_RATE_MIN, to=_RATE_MAX,

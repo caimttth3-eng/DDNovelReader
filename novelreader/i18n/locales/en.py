@@ -605,6 +605,7 @@ MESSAGES = {
     '该捐款仅供开发者吃喝玩乐，与开发软件无关': "Donations are for the developer's food, drink and fun only — unrelated to software development.",
     '语言': 'Language',
     '语言（zh/en/ja/ko）': 'Language (zh/en/ja/ko)',
+    '请求语速': 'Request speed',
     '语速': 'Speed',
     '语速（1.0 = 正常，0.5 慢一倍，2.0 快一倍）': 'Speed (1.0 = normal, 0.5 = half speed, 2.0 = double speed)',
     '语音': 'Voice',
