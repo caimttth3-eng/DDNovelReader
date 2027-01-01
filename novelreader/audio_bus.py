@@ -70,8 +70,11 @@ class AudioBus:
             return self._token == int(token)
 
     # ---------- 播放 ----------
-    def play(self, path, token, volume=None):
-        """开播。令牌过期直接返回 False（连打开都不打开，杜绝旧句闪声）。"""
+    def play(self, path, token, volume=None, start_sec=0.0):
+        """开播。令牌过期直接返回 False（连打开都不打开，杜绝旧句闪声）。
+
+        start_sec：从源音频第几秒开始播放（本地语速实时切换时按当前源位置续播）。
+        """
         with self._lock:
             if self._token != int(token):
                 return False
@@ -84,7 +87,11 @@ class AudioBus:
                 self._open(path)
                 self._opened = True
                 self._path = path
-                self._play()
+                try:
+                    self._play(float(start_sec or 0.0))
+                except TypeError:
+                    # 兼容旧播放器回调（不接受起始偏移参数）
+                    self._play()
                 return True
             except Exception:
                 self._hard_close()

@@ -19,6 +19,11 @@ from .content_key import (
     RATE_STEP as _RATE_STEP,
     format_multiplier as _format_multiplier,
 )
+from .local_speed import (
+    DEFAULT_LOCAL_SPEED as _DEFAULT_LOCAL_SPEED,
+    clamp_local_speed as _clamp_local_speed,
+    format_local_speed as _format_local_speed,
+)
 from .storage import (
     Storage,
     cache_dir,
@@ -196,6 +201,39 @@ class ThemeMixin:
                 messagebox.showinfo("提示", "语速已更改，已有的整本缓存将不命中，需要重新缓存。")
         except Exception:
             pass
+    def _on_local_speed_change(self, val):
+        """本地播放语速（1.0×~2.0× 十级）：只改播放端，不参与合成/缓存，实时生效。"""
+        speed = _clamp_local_speed(val)
+        try:
+            self.local_speed_label.configure(text=_format_local_speed(speed))
+        except Exception:
+            pass
+        try:
+            self.tts.set_local_speed(speed)
+        except Exception:
+            pass
+        self.settings["tts_local_speed"] = speed
+        self._save_setting_debounced("tts_local_speed")
+    def _on_local_speed_release(self, event=None):
+        """松开本地语速滑块：吸附到 0.1× 档位并落盘（不提示缓存不命中）。"""
+        try:
+            speed = _clamp_local_speed(self.local_speed_var.get())
+        except Exception:
+            speed = _DEFAULT_LOCAL_SPEED
+        try:
+            self.local_speed_var.set(speed)
+        except Exception:
+            pass
+        try:
+            self.local_speed_label.configure(text=_format_local_speed(speed))
+        except Exception:
+            pass
+        try:
+            self.tts.set_local_speed(speed)
+        except Exception:
+            pass
+        self.settings["tts_local_speed"] = speed
+        self._flush_setting_save("tts_local_speed")
     def _on_gap_change(self, val):
         v = round(float(val), 2)
         self.gap_label.configure(text=f"{v:.2f}")

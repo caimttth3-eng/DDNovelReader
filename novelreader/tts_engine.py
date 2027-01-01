@@ -46,6 +46,11 @@ from .speech_word import (
     words_to_json,
 )
 from .pronunciation import PronunciationRules, rules_version
+from .local_speed import (
+    DEFAULT_LOCAL_SPEED,
+    clamp_local_speed,
+    make_local_speed_wav,
+)
 
 # 惰性导入：pyttsx3 / edge_tts / pycaw 都是"用到才需要"的重依赖
 # （edge_tts 含 aiohttp 实测 438ms、pycaw 131ms，pyttsx3 走 COM 也不轻）。
@@ -1561,6 +1566,13 @@ class SpeechController:
         self._applied_voice = None
         self._applied_rate = None
         self._rate = 200
+        self._local_speed = DEFAULT_LOCAL_SPEED
+        self._local_speed_changed_at = 0.0
+        # 本地播放语速状态（播放线程写、UI 线程读）：源时间轴 = base + get_pos * speed
+        self._play_meta_lock = threading.Lock()
+        self._play_active = False
+        self._play_applied_speed = 1.0
+        self._play_src_base_ms = 0.0
         self._sentence_gap = 0.10
         self._chapter_gap = 0.80   # 章节之间的停顿（秒），跨章时额外停一次
         self._read_title = True    # 是否把章节名读出来
@@ -1673,6 +1685,19 @@ class SpeechController:
     def set_rate(self, rate):
         with self._cv:
             self._rate = int(rate)
+
+    def set_local_speed(self, speed):
+        """本地播放语速（100~200，对应 1.0×~2.0×，步进 10）。不参与合成与缓存键。"""
+        val = clamp_local_speed(speed)
+        with self._cv:
+            if val != getattr(self, "_local_speed", DEFAULT_LOCAL_SPEED):
+                self._local_speed_changed_at = time.monotonic()
+            self._local_speed = val
+        return val
+
+    def get_local_speed(self):
+        with self._cv:
+            return int(getattr(self, "_local_speed", DEFAULT_LOCAL_SPEED))
 
     def is_gptsovits_active(self):
         """当前选中的外部语音是否是 GPT-SoVITS（GUI 线程调用，只读）。"""
@@ -3622,12 +3647,63 @@ class SpeechController:
                 except Exception:
                     pass
 
-    def playback_position_ms(self):
-        """当前这句音频已播放的毫秒数（pygame 为三平台唯一播放通道）；未知返回 -1。"""
-        try:
+    def _set_play_meta(self, active=None, speed=None, base_ms=None):
+        lock = getattr(self, "_play_meta_lock", None)
+        if lock is None:
+            return
+        with lock:
+            if active is not None:
+                self._play_active = bool(active)
+            if speed is not None:
+                self._play_applied_speed = float(speed)
+            if base_ms is not None:
+                self._play_src_base_ms = float(base_ms)
+
+    def _current_play_speed(self):
+        lock = getattr(self, "_play_meta_lock", None)
+        if lock is None:
+            return 1.0
+        with lock:
+            return float(self._play_applied_speed)
+
+    def _source_position_ms(self):
+        """当前播放位置换算回源音频时间轴（毫秒），用于变速续播与逐词高亮。"""
+        lock = getattr(self, "_play_meta_lock", None)
+        if lock is None:
             return _pp_pos()
+        with lock:
+            active = self._play_active
+            speed = float(self._play_applied_speed)
+            base = float(self._play_src_base_ms)
+        if not active:
+            return _pp_pos()
+        pos = _pp_pos()
+        if pos is None or pos < 0:
+            return int(max(0.0, base))
+        return int(max(0.0, base + pos * speed))
+
+    def playback_position_ms(self):
+        """当前这句音频已播放的毫秒数（源时间轴；本地变速时按倍率换算）。"""
+        try:
+            return self._source_position_ms()
         except Exception:
             return -1
+
+    @staticmethod
+    def _unlink_quiet(path):
+        if not path:
+            return
+        try:
+            os.unlink(path)
+        except Exception:
+            pass
+
+    def _render_speed_wav(self, src_path, speed):
+        """按倍率生成临时变速 WAV；失败返回 None（调用方回退原音频）。"""
+        try:
+            return make_local_speed_wav(src_path, speed)
+        except Exception:
+            return None
 
     def current_word(self):
         """按播放位置返回当前正在读的词（SpeechWord）；句子级/无词表时返回 None。"""
@@ -3645,26 +3721,96 @@ class SpeechController:
 
         `start_event`：字幕/高亮事件在 `bus.play()` 成功后立即发出——此时声音才真正
         开始，字幕与音频对齐；合成耗时不再算进「字幕提前量」（同步问题根因）。
+
+        本地语速：播放前按当前本地倍率渲染临时 WAV；播放中拖动滑条时先在新旧音频
+        播放的同时完成渲染，再按当前源时间位置重启，实现实时变速且词级时间轴不变。
         """
         if not path or self._should_stop(gen):
             return False
+        source_path = path
+        tmp_path = None
         try:
-            if not self._bus.play(path, gen, self._volume):
+            target_permille = self.get_local_speed()
+            speed = target_permille / 100.0
+            play_path = source_path
+            if speed > 1.0001:
+                rendered = self._render_speed_wav(source_path, speed)
+                if rendered:
+                    tmp_path = rendered
+                    play_path = rendered
+                else:
+                    speed = 1.0
+            self._set_play_meta(active=True, speed=speed, base_ms=0.0)
+            if not self._bus.play(play_path, gen, self._volume):
                 return False
             if start_event:
                 self._post(start_event, gen)
+            last_switch = 0.0
             while self._bus.playing():
                 if self._should_stop(gen):
                     self._bus.stop_now()
                     break
+                paused = False
                 with self._cv:
                     if self._state == "paused":
                         self._bus.pause()
-                        self._cv.wait()
-                        if self._should_stop(gen):
+                        paused = True
+                        while self._state == "paused" and not self._should_stop(gen):
+                            self._cv.wait(0.1)
+                if self._should_stop(gen):
+                    self._bus.stop_now()
+                    break
+                if paused:
+                    target = self.get_local_speed() / 100.0
+                    if abs(target - self._current_play_speed()) > 0.0005:
+                        cur_src = self._source_position_ms()
+                        rendered = self._render_speed_wav(source_path, target)
+                        if rendered:
                             self._bus.stop_now()
-                            break
+                            old = tmp_path
+                            tmp_path = rendered
+                            self._unlink_quiet(old)
+                            self._set_play_meta(active=True, speed=target,
+                                                base_ms=cur_src)
+                            start_sec = (cur_src / 1000.0) / target
+                            if not self._bus.play(rendered, gen, self._volume,
+                                                  start_sec=start_sec):
+                                return False
+                            last_switch = time.monotonic()
+                        else:
+                            self._bus.resume()
+                    else:
                         self._bus.resume()
+                    continue
+                target = self.get_local_speed() / 100.0
+                if abs(target - self._current_play_speed()) > 0.0005:
+                    now = time.monotonic()
+                    changed_at = float(getattr(self, "_local_speed_changed_at", 0.0))
+                    # 拖动过程中滑块值很密：等目标稳定 80ms 且距上次切换满 150ms 再重渲染
+                    if (now - changed_at >= 0.08
+                            and (last_switch == 0.0 or (now - last_switch) >= 0.15)):
+                        rendered = self._render_speed_wav(source_path, target)
+                        if rendered:
+                            # 渲染期间旧音频继续播放；渲染完成后取最新源位置再切换
+                            if self._should_stop(gen) or not self._bus.playing():
+                                self._unlink_quiet(rendered)
+                                if self._should_stop(gen):
+                                    self._bus.stop_now()
+                                break
+                            cur_src = self._source_position_ms()
+                            self._bus.stop_now()
+                            old = tmp_path
+                            tmp_path = rendered
+                            self._unlink_quiet(old)
+                            self._set_play_meta(active=True, speed=target,
+                                                base_ms=cur_src)
+                            start_sec = (cur_src / 1000.0) / target
+                            if not self._bus.play(rendered, gen, self._volume,
+                                                  start_sec=start_sec):
+                                return False
+                            last_switch = time.monotonic()
+                        else:
+                            last_switch = now
                 time.sleep(0.02)
             self._bus.stop_now()
             return True
@@ -3672,7 +3818,9 @@ class SpeechController:
             self._post({"type": "error", "message": f"播放出错：{e}"})
             return False
         finally:
+            self._set_play_meta(active=False)
             self._bus.stop_now()
+            self._unlink_quiet(tmp_path)
 
 
 def _trim_edge_silence(audio, keep_head_ms=40, keep_tail_ms=90, threshold=0.02):
@@ -3857,8 +4005,8 @@ def _player_set_volume(v):
         _set_process_volume(v)  # 进程音量（pycaw 可用时）：让整体音量跟随滑杆
 
 
-def _player_play():
-    _pp_play()
+def _player_play(start_sec=0.0):
+    _pp_play(start_sec)
 
 
 def _player_pause():
@@ -3902,11 +4050,18 @@ def _pp_set_volume(v):
         pass
 
 
-def _pp_play():
+def _pp_play(start_sec=0.0):
     global _pp_paused
     import pygame
     _pp_paused = False
-    pygame.mixer.music.play()
+    try:
+        start = max(0.0, float(start_sec or 0.0))
+    except Exception:
+        start = 0.0
+    if start > 0.0:
+        pygame.mixer.music.play(start=start)
+    else:
+        pygame.mixer.music.play()
 
 
 def _pp_pause():

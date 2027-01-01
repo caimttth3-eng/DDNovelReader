@@ -217,6 +217,7 @@ DEFAULT_SETTINGS = {
     "theme": "夜间",
     "auto_open_last": True,
     "tts_rate": 200,
+    "tts_local_speed": 100,    # 本地播放语速（100~200=1.0×~2.0×，十级；只变速播放，不改合成与缓存）
     "tts_voice": "",
     "window_geometry": "",
     "window_zoomed": False,    # 上次退出时主窗口是否最大化（开了窗口记忆才用）

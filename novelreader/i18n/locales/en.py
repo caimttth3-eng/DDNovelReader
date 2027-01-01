@@ -461,6 +461,7 @@ MESSAGES = {
     '本周朗读时长': 'Listening time this week',
     '本周还没有朗读记录': 'No listening yet this week',
     '本地': 'Local',
+    '本地语速': 'Local speed',
     '查找': 'Find',
     '校验 HTTPS 证书（自建服务器用自签名证书时取消勾选）': 'Verify HTTPS certificate (uncheck for self-signed certificates)',
     '桌面模式': 'Desktop Mode',

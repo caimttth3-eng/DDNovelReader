@@ -31,6 +31,14 @@ from .content_key import (
     format_multiplier as _format_multiplier,
     rate_of_multiplier as _rate_of_multiplier,
 )
+from .local_speed import (
+    LOCAL_SPEED_MIN as _LOCAL_SPEED_MIN,
+    LOCAL_SPEED_MAX as _LOCAL_SPEED_MAX,
+    LOCAL_SPEED_STEP as _LOCAL_SPEED_STEP,
+    DEFAULT_LOCAL_SPEED as _DEFAULT_LOCAL_SPEED,
+    clamp_local_speed as _clamp_local_speed,
+    format_local_speed as _format_local_speed,
+)
 from .constants import (
     THEMES,
     UI_THEMES,
@@ -1091,6 +1099,20 @@ class NovelReaderBase:
                                    fg=c["fg"], font=("微软雅黑", 10))
         self.rate_label.pack(side="left", padx=(0, 8))
 
+        _lbl(row3, "本地语速")
+        self.local_speed_var = tk.DoubleVar(value=_DEFAULT_LOCAL_SPEED)
+        # 本地播放语速：1.0×~2.0× 十级（0.1× 步进），只变速播放，不影响合成与缓存
+        self.local_speed_scale = ttk.Scale(
+            row3, from_=_LOCAL_SPEED_MIN, to=_LOCAL_SPEED_MAX,
+            variable=self.local_speed_var, command=self._on_local_speed_change,
+            length=85,
+        )
+        self.local_speed_scale.pack(side="left", padx=(2, 4))
+        self.local_speed_scale.bind("<ButtonRelease-1>", self._on_local_speed_release)
+        self.local_speed_label = tk.Label(row3, text="1.0×", width=5, bg=panel,
+                                          fg=c["fg"], font=("微软雅黑", 10))
+        self.local_speed_label.pack(side="left", padx=(0, 8))
+
         _lbl(row3, "停顿")
         self.gap_var = tk.DoubleVar(value=0.10)
         self.gap_scale = ttk.Scale(row3, from_=0, to=1.0, variable=self.gap_var,
@@ -1148,6 +1170,11 @@ class NovelReaderBase:
         self.rate_var.set(int(self.settings.get("tts_rate", 200)))
         self.rate_label.configure(text=_format_multiplier(self.settings.get("tts_rate", 200)))
         self.tts.set_rate(self.settings.get("tts_rate", 200))
+        _ls = _clamp_local_speed(self.settings.get("tts_local_speed", _DEFAULT_LOCAL_SPEED))
+        self.settings["tts_local_speed"] = _ls
+        self.local_speed_var.set(_ls)
+        self.local_speed_label.configure(text=_format_local_speed(_ls))
+        self.tts.set_local_speed(_ls)
         self.tts.set_sentence_gap(self.settings.get("tts_sentence_gap", 0.10))
         self.tts.set_read_chapter_title(bool(self.settings.get("tts_read_title", True)))
         _cg = float(self.settings.get("tts_chapter_gap", 0.80))
