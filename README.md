@@ -5,7 +5,7 @@
 - **Windows**：绿色免安装 exe，双击即用
 - **macOS**：DMG 拖入即装（或 ZIP 解压），支持 Apple Silicon（M 系列）
 - **Linux**：单文件可直接运行
-- **Android / iOS**：同一个 Flutter 工程（`dd_novel_reader/`），前往[移动版发布页](https://github.com/caimttth3-eng/DDNovelReader-Android)下载——安卓为 3 个 APK（arm64-v8a / armeabi-v7a / x86_64），iOS 为**未签名 IPA**（iOS/iPadOS 15.0+，需 Sideloadly / AltStore 自签，免费签名 7 天到期重签）
+- **Android / iOS**：同一个 Flutter 工程（`duoduo_langdu/`），前往[移动版发布页](https://github.com/caimttth3-eng/DDNovelReader-Android)下载——安卓为 3 个 APK（arm64-v8a / armeabi-v7a / x86_64），iOS 为**未签名 IPA**（iOS/iPadOS 15.0+，需 Sideloadly / AltStore 自签，免费签名 7 天到期重签）
 
 ## 功能一览
 
@@ -75,8 +75,8 @@
   2. 加执行权限：`chmod +x DDNovelReader`
   3. 运行：`./DDNovelReader`
   4. 本地语音朗读需安装 espeak：Ubuntu/Debian 执行 `sudo apt install espeak`，Fedora 执行 `sudo dnf install espeak-ng`（Edge 在线语音无需安装）
-- **Android**：`DDNovelReader_v1.3.4_arm64-v8a.apk`（主流手机，推荐）/ `armeabi-v7a.apk`（老机型 32 位）/ `x86_64.apk`，见[移动版 Releases](https://github.com/caimttth3-eng/DDNovelReader-Android/releases)
-- **iOS**：`DDNovelReader_v1.3.4_unsigned.ipa`（约 9MB，**未签名**，iOS/iPadOS 15.0+），安装步骤：
+- **Android**：`DDNovelReader_v1.4.4_arm64-v8a.apk`（主流手机，推荐）/ `armeabi-v7a.apk`（老机型 32 位）/ `x86_64.apk`，见[移动版 Releases](https://github.com/caimttth3-eng/DDNovelReader-Android/releases)
+- **iOS**：`DDNovelReader_v1.4.4_unsigned.ipa`（约 9.5MB，**未签名**，iOS/iPadOS 15.0+），安装步骤：
   1. 电脑安装 iTunes（Apple 官网版）或 Apple Devices，再装 [Sideloadly](https://sideloadly.io)
   2. iPhone 连线并「信任此电脑」，把 IPA 拖进 Sideloadly，填 Apple ID → Start
   3. 免费签名 7 天有效，到期**覆盖重签**（不要卸载）；TrollStore 仅支持 iOS ≤ 17.0，新系统用 Sideloadly 或 AltStore
@@ -211,7 +211,7 @@ DDNovelReader/
 │   ├── stats_ui.py              # 阅读统计弹窗与计时心跳（Mixin）
 │   └── constants.py             # 常量与主题配色
 │
-├── dd_novel_reader/             # 移动端 Flutter 工程（安卓 APK + iOS 未签名 IPA，v1.3.4 已发布）
+├── duoduo_langdu/               # 移动端 Flutter 工程（安卓 APK + iOS 未签名 IPA，v1.4.4 已发布）
 │
 ├── assets/                      # 资源文件（图标、皮肤预览等）
 ├── tests/                       # 自动化测试
