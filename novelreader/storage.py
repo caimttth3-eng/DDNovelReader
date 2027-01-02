@@ -212,6 +212,7 @@ def normalize_book_meta(meta):
 
 DEFAULT_SETTINGS = {
     "font_family": "微软雅黑",
+    "lyric_font_family": "微软雅黑",  # 桌面朗读字幕正文字体（默认微软雅黑）
     "font_size": 17,
     "line_spacing": 1.5,
     "theme": "夜间",

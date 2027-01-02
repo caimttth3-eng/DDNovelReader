@@ -10,17 +10,21 @@ import base64
 import io
 import sys
 import tkinter as tk
+import tkinter.font as tkfont
 from tkinter import ttk
 from PIL import Image, ImageOps, ImageTk
 from .i18n import T as _T
 from .icons_base64 import ICONS
 from .winpos import fit as _fit_geometry, current as _cur_geometry, apply as _apply_geometry
 from .winpos import monitor_work_area as _monitor_work_area
+from . import dpi as _dpi
+from .constants import _PREFERRED_FONTS
 
 MIN_W, MIN_H = 1000, 200
 EDGE = 7  # 边缘拉伸热区宽度
 ICON_VIEW = 44  # 按钮基准显示尺寸（触控友好）
 DEF_GEO = "1000x200+0+0"  # 默认：1000x200，初始定位屏幕左上角
+DEFAULT_FONT_FAMILY = "微软雅黑"
 
 _N = "#C7D2F5"   # 常态（浅蓝白）
 _H = "#FFFFFF"   # hover（纯白）
@@ -154,6 +158,8 @@ class LyricWindow:
         self._invert = bool(self.settings.get("lyric_invert", False))
         self._fullscreen = False
         self._font_size = int(self.settings.get("lyric_font_size", 26))
+        self._font_family = (str(self.settings.get("lyric_font_family") or "").strip()
+                             or DEFAULT_FONT_FAMILY)
         self._cur_text = ""
         self._drag_off = None
         self._resize_off = None
@@ -162,6 +168,8 @@ class LyricWindow:
         self._muted = False
         self._mute_vol = 100
         self._btn_refs = {}
+        self._unlock_hide_job = None
+        self._font_dlg = None
 
         self._build()
         self._restore_geometry()
@@ -259,6 +267,29 @@ class LyricWindow:
         ttk.Separator(bar, orient="vertical").pack(side="left", fill="y", padx=4)
         self._b_fdec = icon_btn("font_dec", lambda: self._change_font(-2), _T("字号减小"))
         self._b_finc = icon_btn("font_inc", lambda: self._change_font(2), _T("字号增大"))
+
+        def text_btn(label, cmd, tooltip=""):
+            # 文字按钮随文字自适应宽度（固定宽高 + pack_propagate(False) 会把未指定宽度的 Frame 压成 1px 不可见）
+            f = tk.Frame(self.bar, bg=self.BG)
+            lbl = tk.Label(f, text=label, bg=self.BG, fg=self.FG_SUB,
+                           font=("微软雅黑", 10, "bold"), cursor="hand2", padx=5, pady=3)
+            lbl.pack(fill="both", expand=True)
+            holder = {}
+            lbl.bind("<Button-1>", lambda e, fn=cmd: fn())
+            lbl.bind("<Enter>", lambda e, l=lbl: l.configure(fg=self.FG))
+            lbl.bind("<Leave>", lambda e, l=lbl, h=holder: l.configure(
+                fg=h["b"].get("_col", self.FG_SUB)))
+            if tooltip:
+                f.bind("<Enter>", lambda e, t=tooltip: self._hint(t), add="+")
+                f.bind("<Leave>", lambda e: self._hint(""), add="+")
+                lbl.bind("<Enter>", lambda e, t=tooltip: self._hint(t), add="+")
+                lbl.bind("<Leave>", lambda e: self._hint(""), add="+")
+            f.pack(side="left", padx=2)
+            b = {"frame": f, "cv": lbl, "active": False, "name": "font", "kind": "text"}
+            holder["b"] = b
+            return b
+
+        self._b_font = text_btn(_T("字体"), self._open_font_dialog, _T("字幕字体"))
         ttk.Separator(bar, orient="vertical").pack(side="left", fill="y", padx=4)
         self._b_pin = icon_btn("pin", self._toggle_top, _T("置顶"), active=self._on_top)
         self._b_full = icon_btn("fullscreen", self._toggle_fullscreen, _T("全屏"))
@@ -274,7 +305,7 @@ class LyricWindow:
 
         # 当前句（主文字：描边 + 自动换行，占满显示区）
         self.text_cv = _TextCanvas(self.frame, self.BG, self.FG, self.OUTLINE,
-                                   ("微软雅黑", self._font_size, "bold"))
+                                   (self._font_family, self._font_size, "bold"))
         self.text_cv.pack(fill="both", expand=True, padx=14, pady=(2, 0))
         self.text_cv.bind("<Configure>", lambda e: self.text_cv.refit())
 
@@ -286,6 +317,15 @@ class LyricWindow:
         self.grip.bind("<Button-1>", self._resize_start)
         self.grip.bind("<B1-Motion>", self._resize_move)
         self.grip.bind("<ButtonRelease-1>", self._resize_end)
+
+        # 透明+锁定后的悬停解锁小锁（只占悬浮层，不占布局高度）
+        self._unlock_chip = tk.Canvas(self.frame, width=32, height=32, bg=self.BG,
+                                      highlightthickness=0, cursor="hand2")
+        self._unlock_chip.bind("<Button-1>", lambda e: self._toggle_bg_lock())
+        self._unlock_chip.bind("<Enter>", lambda e: self._cancel_unlock_hide())
+        self._unlock_chip.bind("<Leave>", lambda e: self._schedule_unlock_hide(350))
+        self._unlock_chip.bind("<Motion>", lambda e: "break")
+        self._paint_unlock_chip()
 
         # 拖动：主区域
         for w in (self.frame, self.chapter_lbl, self.text_cv):
@@ -361,7 +401,10 @@ class LyricWindow:
             f.configure(bg=self.EDGE_N)
 
     def _win_motion(self, e):
-        """窗口级鼠标移动：靠近边缘时切换拉伸光标并高亮热区，移开恢复。"""
+        """窗口级鼠标移动：靠近边缘时切换拉伸光标并高亮热区，移开恢复。
+        锁定态移动鼠标时浮现左上角解锁小锁，停止移动后自动隐藏。"""
+        if self._locked:
+            self._reveal_unlock_chip()
         if self._locked or self._transparent:
             if self.win.cget("cursor"):
                 self.win.config(cursor="")
@@ -453,6 +496,7 @@ class LyricWindow:
     def _context_menu(self, e):
         """右键菜单：透明+锁定合并状态显式解除入口，普通模式快捷操作。"""
         m = tk.Menu(self.win, tearoff=0)
+        m.add_command(label=_T("字幕字体"), command=self._open_font_dialog)
         if self._transparent or self._locked:
             m.add_command(label=_T("解除透明 + 锁定"), command=self._toggle_bg_lock)
         else:
@@ -464,10 +508,200 @@ class LyricWindow:
         finally:
             m.grab_release()
 
+    def _font_spec(self, extra=0):
+        return (self._font_family, self._font_size + int(extra), "bold")
+
+    def _apply_font(self):
+        self.text_cv.set_font(self._font_spec(10 if self._fullscreen else 0))
+
+    def _set_font_family(self, family):
+        self._font_family = (str(family or "").strip() or DEFAULT_FONT_FAMILY)
+        self._apply_font()
+        self._save_all()
+
     def _change_font(self, d):
         self._font_size = max(14, min(64, self._font_size + d))
-        self.text_cv.set_font(("微软雅黑", self._font_size, "bold"))
+        self._apply_font()
         self._save_all()
+
+    def _font_families(self):
+        """本机可用字体：当前/常用中文字体在前，其余按字母序；过滤 @ 竖排字体。"""
+        try:
+            fams = [str(f) for f in tkfont.families(self.win)
+                    if f and not str(f).startswith("@")]
+        except Exception:
+            fams = []
+        seen = set()
+        ordered = []
+        for f in [DEFAULT_FONT_FAMILY] + list(_PREFERRED_FONTS):
+            if f in fams and f not in seen:
+                ordered.append(f)
+                seen.add(f)
+        for f in sorted(set(fams), key=lambda s: s.lower()):
+            if f not in seen:
+                ordered.append(f)
+                seen.add(f)
+        return ordered
+
+    def _open_font_dialog(self):
+        """字幕正文字体选择：搜索本机字体、实时预览当前句，默认保持微软雅黑。"""
+        if self._font_dlg is not None:
+            try:
+                if self._font_dlg.winfo_exists():
+                    self._font_dlg.lift()
+                    self._font_dlg.focus_force()
+                    return
+            except Exception:
+                pass
+            self._font_dlg = None
+        dlg = tk.Toplevel(self.win)
+        self._font_dlg = dlg
+        dlg.title(_T("字幕字体"))
+        dlg.configure(bg=self.BG)
+        dlg.transient(self.win)
+        try:
+            dlg.attributes("-topmost", True)
+        except Exception:
+            pass
+        dlg.resizable(True, True)
+        P = lambda v: _dpi.px(dlg, v)
+        outer = tk.Frame(dlg, bg=self.BG, padx=P(14), pady=P(12))
+        outer.pack(fill="both", expand=True)
+
+        selected = {"family": self._font_family}
+        all_fonts = self._font_families()
+        if self._font_family not in all_fonts:
+            all_fonts.insert(0, self._font_family)
+
+        # 底部操作栏先 pack（坑 89：防止高度不足时按钮被挤出）
+        ops = tk.Frame(outer, bg=self.BG)
+        ops.pack(side="bottom", fill="x", pady=(P(10), 0))
+
+        def _btn(parent, text, cmd, primary=False):
+            return tk.Button(parent, text=text, command=cmd, relief="flat", bd=0,
+                             bg=self.ACCENT if primary else "#182246",
+                             fg="#ffffff" if primary else self.FG,
+                             activebackground="#2f7ae5" if primary else "#22305e",
+                             activeforeground="#ffffff",
+                             font=("微软雅黑", 10), padx=P(14), pady=P(5),
+                             cursor="hand2", highlightthickness=0)
+
+        preview_wrap = tk.Frame(outer, bg="#0e1630",
+                                highlightbackground=self.EDGE_N, highlightthickness=1)
+        preview_wrap.pack(side="bottom", fill="x", pady=(P(8), 0))
+        sample = (self._cur_text or "").strip().replace("\n", " ")
+        if len(sample) > 18:
+            sample = sample[:18] + "…"
+        sample = sample or "字幕字体预览 Aa 123"
+        preview_lbl = tk.Label(preview_wrap, text=sample, bg="#0e1630", fg=self.FG,
+                               justify="center", anchor="center",
+                               font=(selected["family"], min(self._font_size, 18), "bold"))
+        preview_lbl.pack(fill="x", padx=P(8), pady=P(8))
+
+        def _fit_preview(e=None):
+            try:
+                w = max(P(160), preview_wrap.winfo_width() - P(20))
+                preview_lbl.configure(wraplength=w)
+            except Exception:
+                pass
+        preview_wrap.bind("<Configure>", _fit_preview)
+
+        cur_lbl = tk.Label(outer, text="", bg=self.BG, fg=self.FG_SUB, anchor="w",
+                           font=("微软雅黑", 9))
+        cur_lbl.pack(fill="x", pady=(0, P(6)))
+
+        search_row = tk.Frame(outer, bg=self.BG)
+        search_row.pack(fill="x", pady=(0, P(6)))
+        tk.Label(search_row, text=_T("搜索字体"), bg=self.BG, fg=self.FG_SUB,
+                 font=("微软雅黑", 9)).pack(side="left", padx=(0, P(6)))
+        search_var = tk.StringVar()
+        search_ent = tk.Entry(search_row, textvariable=search_var, bg="#121a33", fg=self.FG,
+                              insertbackground=self.FG, relief="flat",
+                              highlightthickness=1, highlightbackground=self.EDGE_N,
+                              highlightcolor=self.ACCENT, font=("微软雅黑", 10))
+        search_ent.pack(side="left", fill="x", expand=True, ipady=P(3))
+
+        list_wrap = tk.Frame(outer, bg=self.BG)
+        list_wrap.pack(fill="both", expand=True)
+        lb = tk.Listbox(list_wrap, bg="#0e1630", fg=self.FG, selectbackground=self.ACCENT,
+                        selectforeground="#ffffff", activestyle="none", exportselection=False,
+                        highlightthickness=1, highlightbackground=self.EDGE_N,
+                        relief="flat", font=("微软雅黑", 10), height=8)
+        sb = tk.Scrollbar(list_wrap, orient="vertical", command=lb.yview,
+                          bg="#182246", troughcolor="#0e1630", activebackground=self.ACCENT,
+                          highlightthickness=0, bd=0)
+        lb.configure(yscrollcommand=sb.set)
+        sb.pack(side="right", fill="y")
+        lb.pack(side="left", fill="both", expand=True)
+
+        def _update_preview():
+            fam = selected["family"] or DEFAULT_FONT_FAMILY
+            cur_lbl.configure(text=_T("当前字体：") + fam)
+            preview_lbl.configure(font=(fam, min(self._font_size, 18), "bold"))
+
+        def _refresh_list(keep=None):
+            q = search_var.get().strip().lower()
+            names = [f for f in all_fonts if not q or q in f.lower()]
+            lb.delete(0, "end")
+            for f in names:
+                lb.insert("end", f)
+            target = keep or selected["family"] or self._font_family
+            if target in names:
+                idx = names.index(target)
+            else:
+                idx = 0 if names else -1
+            if idx >= 0:
+                lb.selection_set(idx)
+                lb.activate(idx)
+                lb.see(idx)
+                selected["family"] = names[idx]
+            _update_preview()
+
+        def _on_select(e=None):
+            sel = lb.curselection()
+            if sel:
+                selected["family"] = lb.get(sel[0])
+                _update_preview()
+
+        def _close():
+            try:
+                dlg.grab_release()
+            except Exception:
+                pass
+            try:
+                dlg.destroy()
+            except Exception:
+                pass
+            self._font_dlg = None
+
+        def _confirm():
+            fam = selected["family"] or self._font_family
+            self._set_font_family(fam)
+            _close()
+
+        def _reset_default():
+            self._set_font_family(DEFAULT_FONT_FAMILY)
+            _close()
+
+        _btn(ops, _T("恢复默认"), _reset_default).pack(side="left")
+        _btn(ops, _T("确定"), _confirm, primary=True).pack(side="right")
+        _btn(ops, _T("取消"), _close).pack(side="right", padx=(0, P(6)))
+
+        lb.bind("<<ListboxSelect>>", _on_select)
+        lb.bind("<Double-Button-1>", lambda e: _confirm())
+        search_ent.bind("<Return>", lambda e: _confirm())
+        search_var.trace_add("write", lambda *a: _refresh_list())
+        dlg.protocol("WM_DELETE_WINDOW", _close)
+        _refresh_list(keep=self._font_family)
+        _fit_preview()
+
+        _dpi.minsize(dlg, 380, 420)
+        _dpi.fit_window(dlg, 440, 480, center=True)
+        try:
+            dlg.grab_set()
+        except Exception:
+            pass
+        search_ent.focus_set()
 
     def _on_wheel(self, e):
         if self._locked:
@@ -549,6 +783,61 @@ class LyricWindow:
         self._b_bglock["active"] = self._transparent
         _icon(self._b_bglock["cv"], "bglock", self.ACCENT if self._transparent else self.FG_SUB)
         self._save_all()
+        if self._locked:
+            self._reveal_unlock_chip()
+
+    def _paint_unlock_chip(self):
+        chip = getattr(self, "_unlock_chip", None)
+        if chip is None:
+            return
+        d = max(28, int(round(32 * _dpi_scale())))
+        chip.configure(width=d, height=d)
+        chip.delete("all")
+        chip.create_oval(1, 1, d - 1, d - 1, fill="#111827", outline=self.ACCENT, width=1)
+        ic = max(16, d - 12)
+        photo = get_icon("unlock", "#E6EDFF", ic)
+        chip.create_image(d // 2, d // 2, image=photo)
+        chip.image = photo
+
+    def _cancel_unlock_hide(self):
+        job = getattr(self, "_unlock_hide_job", None)
+        if job:
+            try:
+                self.win.after_cancel(job)
+            except Exception:
+                pass
+        self._unlock_hide_job = None
+
+    def _schedule_unlock_hide(self, ms=1400):
+        self._cancel_unlock_hide()
+        if self._locked:
+            try:
+                self._unlock_hide_job = self.win.after(ms, self._hide_unlock_chip)
+            except Exception:
+                self._unlock_hide_job = None
+
+    def _reveal_unlock_chip(self):
+        if not self._locked:
+            return
+        chip = getattr(self, "_unlock_chip", None)
+        if chip is None:
+            return
+        try:
+            if not chip.winfo_manager():
+                chip.place(x=6, y=4, anchor="nw")
+                chip.lift()
+            self._schedule_unlock_hide(1400)
+        except Exception:
+            pass
+
+    def _hide_unlock_chip(self):
+        self._cancel_unlock_hide()
+        chip = getattr(self, "_unlock_chip", None)
+        if chip is not None:
+            try:
+                chip.place_forget()
+            except Exception:
+                pass
 
     def _apply_bg_mode(self):
         """背景透明：Windows 用颜色键控真透明（背景消失、留正文+按钮），
@@ -599,7 +888,11 @@ class LyricWindow:
             if name == "lock":
                 name = "unlock" if self._locked else "lock"
             col = self.ACCENT if b["active"] else btn
-            _icon(b["cv"], name, col)
+            b["_col"] = col
+            if b.get("kind") == "text":
+                b["cv"].configure(fg=col)
+            else:
+                _icon(b["cv"], name, col)
         if getattr(self, "_lock_cv", None):
             _icon(self._lock_cv, "lock", btn)
 
@@ -613,8 +906,8 @@ class LyricWindow:
 
     def _btn_list(self):
         return (self._b_bglock, self._b_invert, self._b_play, self._b_vold, self._b_volu,
-                self._b_mute, self._b_book, self._b_fdec, self._b_finc, self._b_pin,
-                self._b_full, self._b_close)
+                self._b_mute, self._b_book, self._b_fdec, self._b_finc, self._b_font,
+                self._b_pin, self._b_full, self._b_close)
 
     def _toggle_fullscreen(self):
         if not self._fullscreen:
@@ -625,14 +918,14 @@ class LyricWindow:
             # 全屏铺满窗口所在的那块显示器，不再一律贴主屏
             _apply_geometry(self.win, "%dx%d+%d+%d" % (ww, wh, wx, wy))
             self.win.attributes("-alpha", 0.90)
-            self.text_cv.set_font(("微软雅黑", self._font_size + 10, "bold"))
+            self.text_cv.set_font(self._font_spec(10))
             self._b_full["active"] = True
             _icon(self._b_full["cv"], "fullscreen", self.ACCENT)
         else:
             if self._normal_geo:
                 _apply_geometry(self.win, self._normal_geo)
             self._apply_bg_mode()
-            self.text_cv.set_font(("微软雅黑", self._font_size, "bold"))
+            self.text_cv.set_font(self._font_spec())
             self._b_full["active"] = False
             _icon(self._b_full["cv"], "fullscreen", self.FG_SUB)
         self._fullscreen = not self._fullscreen
@@ -645,28 +938,34 @@ class LyricWindow:
         self._locked = not self._locked
         self._apply_lock_state()
         self._save_all()
+        if self._locked:
+            self._reveal_unlock_chip()
 
     def _apply_lock_state(self):
         locked = self._locked
-        btns = self._btn_list()
-        # 锁定态：仅保留第一位"透明+锁定"合并按钮（点击即同时解除），其余隐藏
-        for b in btns:
-            if b is self._b_bglock:
-                continue
-            b["frame"].pack_forget()
+        # 锁定态整条工具栏（含分隔线/提示）退出布局，避免顶部留空白和竖线残留；
+        # 解锁时整体按原位置插回章节标题之前，按钮顺序与分隔线保持原样。
         for n, f in self._edge_frames.items():
             f.place_forget()
         if locked:
+            try:
+                self.bar.pack_forget()
+            except Exception:
+                pass
+            self._hide_unlock_chip()
             self.grip.pack_forget()
             self._b_bglock["active"] = True
             _icon(self._b_bglock["cv"], "bglock", self.ACCENT)
         else:
-            for b in btns:
-                if b is self._b_bglock:
-                    continue
-                b["frame"].pack(side="left", padx=2)
+            self._hide_unlock_chip()
+            try:
+                if not self.bar.winfo_manager():
+                    self.bar.pack(fill="x", padx=10, pady=(EDGE + 2, 2), before=self.chapter_lbl)
+            except Exception:
+                pass
             self._build_edges()
-            self.grip.pack(side="bottom", anchor="se", padx=2, pady=(0, 2))
+            if not self.grip.winfo_manager():
+                self.grip.pack(side="bottom", anchor="se", padx=2, pady=(0, 2))
         # 双击解除（透明+锁定合并状态）
         for w in (self.frame, self.chapter_lbl, self.text_cv):
             w.unbind("<Double-Button-1>")
@@ -768,6 +1067,7 @@ class LyricWindow:
                 if geo:
                     vals["lyric_geometry"] = geo
             vals["lyric_font_size"] = self._font_size
+            vals["lyric_font_family"] = self._font_family
             vals["lyric_on_top"] = bool(self._on_top)
             vals["lyric_locked"] = bool(self._locked)
             vals["lyric_transparent"] = bool(self._transparent)
@@ -787,6 +1087,16 @@ class LyricWindow:
             pass
 
     def close(self):
+        try:
+            self._cancel_unlock_hide()
+        except Exception:
+            pass
+        try:
+            if self._font_dlg is not None and self._font_dlg.winfo_exists():
+                self._font_dlg.destroy()
+        except Exception:
+            pass
+        self._font_dlg = None
         try:
             self._save_all()
         except Exception:

@@ -12,6 +12,10 @@
 - [x] **实时变速**：`SpeechController.set_local_speed()` 变更后，播放线程等滑块稳定 80ms 且距上次切换满 150ms，先渲染新临时 WAV（旧音频继续播放）再按当前源时间位置续播；暂停时改速在恢复时应用；`pygame.mixer.music.play(start=...)` 起始偏移经 `AudioBus.play` 透传，`playback_position_ms()` 按 `base + get_pos × speed` 换算回源时间轴，逐词高亮保持同步
 - [x] **回归**：新增 `tests/test_v246_local_speed.py`（档位/WSOLA 时长与幅度/WAV 与双声道解码/AudioBus 起始偏移/SpeechController 实时变速与暂停改速/临时文件清理/五语言/UI 接线）全 PASS；虚拟音频驱动实测拖动、暂停、恢复与临时文件无残留
 - [x] **指南归档**：坑 98 记录播放端本地变速与 `pygame.mixer.music.get_pos()` 起始偏移/暂停行为
+- [x] **字幕锁定收起工具栏**：透明+锁定后整条顶部工具栏（含分隔线/按钮）退出布局，章节标题上移填补空白；鼠标在字幕上移动浮现圆形解锁小锁（约 1.4s 自动隐藏），点击小锁或双击字幕解除并原样恢复工具栏顺序
+- [x] **字幕自定义字体**：工具栏新增「字体」文字按钮，暗色字体弹窗支持搜索、列表选择、实时预览、恢复默认（微软雅黑）、确定/取消；字体与字号、全屏切换相互保留并落盘到 `lyric_font_family`
+- [x] **回归**：新增 `tests/test_v246_lyric_polish.py`（44 项）全 PASS；同步五语言词条、`DEFAULT_SETTINGS`、README/version_info/ROADMAP
+- [x] **指南归档**：坑 99 记录桌面字幕透明锁定后工具栏残留空白/竖线及逐按钮重排破坏顺序问题
 
 ### v2.4.5（2026-12-30 归档）：功能开关子菜单 + 图标补全 + 书架默认列表
 
