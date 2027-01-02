@@ -14,7 +14,11 @@ from tkinter import filedialog, messagebox, ttk
 
 from . import dpi as _dpi
 from . import __version__, book_loader
-from .content_key import format_multiplier as _format_multiplier
+from .content_key import (
+    RATE_MIN as _RATE_MIN,
+    RATE_MAX as _RATE_MAX,
+    format_multiplier as _format_multiplier,
+)
 from .storage import (
     Storage,
     cache_dir,
@@ -84,6 +88,45 @@ class DownloadMixin:
         except Exception:
             pass
         return True
+    def _cache_params_text(self, rate=None):
+        """当前缓存参数行文案；rate 不传时取 settings 中的当前请求语速。"""
+        voice_name = self.settings.get("tts_voice", "")
+        if rate is None:
+            rate = self.settings.get("tts_rate", 200)
+        rate_val = _format_multiplier(rate)
+        gap_val = self.settings.get("tts_sentence_gap", 0.5)
+        return _T("当前缓存参数：语音 {v} | 语速 {r} | 停顿 {g}s  ⚠️ 缓存开始后请勿更改，否则新缓存将不命中").format(v=voice_name, r=rate_val, g=gap_val)
+
+    def _refresh_cache_params_label(self):
+        """语音/停顿等缓存参数变化时刷新整本缓存窗口的参数行（窗口未打开则静默跳过）。"""
+        lbl = getattr(self, "_cache_params_label", None)
+        if lbl is None:
+            return
+        try:
+            if lbl.winfo_exists():
+                lbl.configure(text=self._cache_params_text())
+        except Exception:
+            pass
+
+    def _sync_cache_rate_ui(self, rate=None):
+        """请求语速变化时同步整本缓存窗口的数值标签与参数行（滑块与工具栏共用 rate_var）。"""
+        if rate is None:
+            rate = self.settings.get("tts_rate", 200)
+        lbl = getattr(self, "_cache_rate_label", None)
+        if lbl is not None:
+            try:
+                if lbl.winfo_exists():
+                    lbl.configure(text=_format_multiplier(rate))
+            except Exception:
+                pass
+        plbl = getattr(self, "_cache_params_label", None)
+        if plbl is not None:
+            try:
+                if plbl.winfo_exists():
+                    plbl.configure(text=self._cache_params_text(rate))
+            except Exception:
+                pass
+
     def _open_cache_dialog(self):
         """整本缓存管理窗口（下载管理器）：列出书架所有书，多本可同时缓存。"""
         if getattr(self, "_cache_dlg", None) and self._cache_dlg.winfo_exists():
@@ -202,15 +245,30 @@ class DownloadMixin:
             fg="#b00020", font=("微软雅黑", 8),
         ).pack(side="left", padx=8)
 
+        # 请求语速滑块：范围/步进/显示与主工具栏一致，共用 rate_var 双向同步
+        rate_row = tk.Frame(win)
+        rate_row.pack(fill="x", padx=12, pady=(6, 0))
+        tk.Label(rate_row, text=_T("请求语速"), font=("微软雅黑", 9)).pack(side="left")
+        self._cache_rate_scale = ttk.Scale(
+            rate_row, from_=_RATE_MIN, to=_RATE_MAX,
+            variable=self.rate_var, command=self._on_rate_change,
+            length=110,
+        )
+        self._cache_rate_scale.pack(side="left", padx=(6, 4))
+        self._cache_rate_scale.bind("<ButtonRelease-1>", self._on_rate_release)
+        self._cache_rate_label = tk.Label(
+            rate_row, text=_format_multiplier(self.settings.get("tts_rate", 200)),
+            width=5, font=("微软雅黑", 10), anchor="w",
+        )
+        self._cache_rate_label.pack(side="left")
+
         # 显示当前缓存参数
-        voice_name = self.settings.get("tts_voice", "")
-        rate_val = _format_multiplier(self.settings.get("tts_rate", 200))
-        gap_val = self.settings.get("tts_sentence_gap", 0.5)
-        tk.Label(
+        self._cache_params_label = tk.Label(
             win,
-            text=_T("当前缓存参数：语音 {v} | 语速 {r} | 停顿 {g}s  ⚠️ 缓存开始后请勿更改，否则新缓存将不命中").format(v=voice_name, r=rate_val, g=gap_val),
+            text=self._cache_params_text(),
             fg="#8a5a00", font=("微软雅黑", 9), anchor="w", wraplength=840,
-        ).pack(fill="x", padx=12, pady=(0, 2))
+        )
+        self._cache_params_label.pack(fill="x", padx=12, pady=(4, 2))
 
         self._cache_mgr_status = tk.Label(win, text="", anchor="w", fg="#666666", font=("微软雅黑", 9))
         self._cache_mgr_status.pack(fill="x", padx=12, pady=(0, 8))

@@ -187,6 +187,23 @@ class ThemeMixin:
             self.storage.set_setting("volume", v)
         except Exception:
             pass
+    def _apply_rate_display(self, rate):
+        """把请求语速同步到主工具栏与已打开的整本缓存窗口标签。"""
+        try:
+            rate = max(_RATE_MIN, min(_RATE_MAX, int(round(float(rate)))))
+        except Exception:
+            rate = 200
+        text = _format_multiplier(rate)
+        try:
+            self.rate_label.configure(text=text)
+        except Exception:
+            pass
+        sync = getattr(self, "_sync_cache_rate_ui", None)
+        if callable(sync):
+            try:
+                sync(rate)
+            except Exception:
+                pass
     def _on_rate_change(self, val):
         # 语速按真实倍数走：内部仍存 100~400 整数标度（缓存目录按 pct 分），界面显示 0.50×~2.00×
         try:
@@ -194,7 +211,7 @@ class ThemeMixin:
         except Exception:
             rate = 200
         rate = max(_RATE_MIN, min(_RATE_MAX, rate))
-        self.rate_label.configure(text=_format_multiplier(rate))
+        self._apply_rate_display(rate)
         self.tts.set_rate(rate)
         self.settings["tts_rate"] = rate
         self._save_setting_debounced("tts_rate")
@@ -204,7 +221,14 @@ class ThemeMixin:
         try:
             if self._has_any_book_cache():
                 from tkinter import messagebox
-                messagebox.showinfo("提示", "语速已更改，已有的整本缓存将不命中，需要重新缓存。")
+                kw = {}
+                try:
+                    dlg = getattr(self, "_cache_dlg", None)
+                    if dlg is not None and dlg.winfo_exists():
+                        kw["parent"] = dlg
+                except Exception:
+                    pass
+                messagebox.showinfo("提示", "语速已更改，已有的整本缓存将不命中，需要重新缓存。", **kw)
         except Exception:
             pass
     def _on_local_speed_change(self, val):
@@ -246,6 +270,10 @@ class ThemeMixin:
         self.tts.set_sentence_gap(v)
         self.settings["tts_sentence_gap"] = v
         self._save_setting_debounced("tts_sentence_gap")
+        try:
+            self._refresh_cache_params_label()
+        except Exception:
+            pass
     def _on_gap_release(self, event):
         """松开停顿滑块时落盘并检查缓存不匹配。"""
         self._flush_setting_save("tts_sentence_gap")

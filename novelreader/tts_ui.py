@@ -353,7 +353,10 @@ class TtsMixin:
             self.rate_var.set(new_rate)      # 快捷键也要把滑块同步过去
         except Exception:
             pass
-        self.rate_label.configure(text=_format_multiplier(new_rate))
+        try:
+            self._apply_rate_display(new_rate)
+        except Exception:
+            self.rate_label.configure(text=_format_multiplier(new_rate))
         self.tts.set_rate(new_rate)
         self.storage.set_setting("tts_rate", new_rate)
     def _on_voice_change(self, event):
@@ -373,6 +376,10 @@ class TtsMixin:
         self.settings["tts_voice"] = voice_id
         self.tts.set_voice(voice_id)
         self.storage.set_setting("tts_voice", voice_id)
+        try:
+            self._refresh_cache_params_label()
+        except Exception:
+            pass
     def _change_volume(self, delta):
         """快捷键增减音量（0-100）。"""
         v = int(self.settings.get("volume", 100)) + delta

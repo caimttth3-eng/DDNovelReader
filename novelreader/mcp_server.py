@@ -769,8 +769,12 @@ class McpTools:
             except Exception:
                 pass
             try:
-                from .content_key import format_multiplier
-                app.rate_label.configure(text=format_multiplier(rate))
+                apply_display = getattr(app, "_apply_rate_display", None)
+                if callable(apply_display):
+                    apply_display(rate)
+                else:
+                    from .content_key import format_multiplier
+                    app.rate_label.configure(text=format_multiplier(rate))
             except Exception:
                 pass
             return {"multiplier": round(multiplier_of_rate(rate), 2), "rate": rate}
