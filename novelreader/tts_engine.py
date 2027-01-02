@@ -1539,9 +1539,14 @@ class WholeBookCacher:
 
     def status(self):
         with self._lock:
+            if self._chapter_indices is None:
+                chapters_covered = len(getattr(self._book, "chapters", []) or [])
+            else:
+                chapters_covered = len(self._chapter_indices)
             return {"state": self._state, "done": self._done, "total": self._total,
                     "bytes_written": self._bytes_written,
-                    "auto_limited": bool(self._auto_limited)}
+                    "auto_limited": bool(self._auto_limited),
+                    "chapters_covered": chapters_covered}
 
 
 class SpeechController:
@@ -2209,7 +2214,8 @@ class SpeechController:
             st = active.status()
             return {"done": st.get("done", 0), "total": st.get("total", 0),
                     "state": st.get("state", "paused"),
-                    "auto_limited": bool(st.get("auto_limited"))}
+                    "auto_limited": bool(st.get("auto_limited")),
+                    "chapters_covered": int(st.get("chapters_covered", 0) or 0)}
         # 回退：直接读 progress.json（已暂停/已完成的历史任务，保留真实终态）
         if not self._tts_cache_dir or not book:
             return None
@@ -2220,11 +2226,13 @@ class SpeechController:
             data = self._load_progress_data(book, bid, voice, rate, False)
             if not isinstance(data, dict):
                 return None
+            saved_ch = data.get("chapters")
             return {
                 "done": int(data.get("done") or 0),
                 "total": int(data.get("total") or 0),
                 "state": str(data.get("state") or "paused"),
                 "auto_limited": bool(data.get("auto_limited")),
+                "chapters_covered": len(saved_ch) if isinstance(saved_ch, (list, tuple)) else 0,
             }
         except Exception:
             return None
@@ -2665,6 +2673,7 @@ class SpeechController:
                 "total": int(st.get("total", 0)),
                 "bytes_written": int(st.get("bytes_written", 0)),
                 "auto_limited": bool(st.get("auto_limited", False)),
+                "chapters_covered": int(st.get("chapters_covered", 0) or 0),
                 "history": False,
             }
         root = os.path.join(self._tts_cache_dir or "", self.cache_key_for(bid))
@@ -2719,12 +2728,14 @@ class SpeechController:
                         self._hist_check_queue.append(best_dir)
                         self._ensure_hist_check_worker()
                 st = "paused"
+        saved_chapters = best.get("chapters")
         return {
             "state": st,
             "done": int(best.get("done", 0)),
             "total": int(best.get("total", 0)),
             "bytes_written": 0,
             "auto_limited": auto_lim,
+            "chapters_covered": len(saved_chapters) if isinstance(saved_chapters, (list, tuple)) else 0,
             "history": True,
         }
 

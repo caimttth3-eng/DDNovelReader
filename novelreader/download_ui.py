@@ -168,8 +168,8 @@ class DownloadMixin:
         tree.heading("progress", text=_T("进度"))
         tree.heading("size", text=_T("缓存大小"))
         tree.column("title", width=250, anchor="w")
-        tree.column("status", width=85, anchor="center")
-        tree.column("progress", width=300, anchor="center")
+        tree.column("status", width=110, anchor="center")
+        tree.column("progress", width=275, anchor="center")
         tree.column("size", width=100, anchor="center")
 
         def _tree_yview(*args):
@@ -293,7 +293,28 @@ class DownloadMixin:
                 rest -= 1
             s += "░" * rest
         return s
-    def _cache_mgr_state_of(self, bid):
+    def _cache_book_chapter_counts(self, bid, meta, st):
+        """返回 (本批覆盖章数, 全书章数)；无法确定时返回 0。"""
+        book_ch = 0
+        try:
+            book_ch = len((meta or {}).get("chapter_titles") or []) or int((meta or {}).get("chapter_count") or 0)
+        except Exception:
+            book_ch = 0
+        if book_ch <= 0:
+            try:
+                if bid == getattr(self, "current_bid", None) and getattr(self, "book", None) is not None:
+                    book_ch = len(getattr(self.book, "chapters", []) or [])
+            except Exception:
+                book_ch = 0
+        cov_ch = 0
+        try:
+            cov_ch = int((st or {}).get("chapters_covered") or 0)
+        except Exception:
+            cov_ch = 0
+        if book_ch > 0 and cov_ch > book_ch:
+            cov_ch = book_ch
+        return max(0, cov_ch), max(0, book_ch)
+    def _cache_mgr_state_of(self, bid, meta=None):
         try:
             st = self.tts.book_cache_status(bid)
         except Exception:
@@ -314,17 +335,37 @@ class DownloadMixin:
         if state == "done":
             return _T("✔ 已完成"), "done", st
         if state == "auto_limited":
+            cov_ch, _book_ch = self._cache_book_chapter_counts(bid, meta or {}, st)
+            if cov_ch > 0:
+                return _T("✔ 自动缓存 {n} 章").format(n=cov_ch), "limited", st
             return _T("✔ 自动缓存完成"), "limited", st
         if state == "cancelled":
             return _T("已取消"), "", st
         return _T("未开始"), "", st
     def _cache_mgr_row_values(self, bid, meta):
-        stat_s, tag, st = self._cache_mgr_state_of(bid)
+        stat_s, tag, st = self._cache_mgr_state_of(bid, meta)
         if st and st.get("total"):
             d, t = st["done"], st["total"]
-            pct = (d / t * 100) if t else 0
-            prog_s = ""  # 进度列由叠加 Canvas 绘制（胶囊进度条 + 文字）
-            prog_payload = (pct, f"{pct:.0f}% · {d}/{t}")
+            batch_pct = (d / t * 100) if t else 0
+            cov_ch, book_ch = self._cache_book_chapter_counts(bid, meta, st)
+            partial_ch = cov_ch > 0 and book_ch > 0 and cov_ch < book_ch
+            if partial_ch:
+                # 自动限章/手动只选了部分章节：进度按全书章节覆盖比例显示，
+                # 不能把“本批 100 章下完”显示成全书 100%。
+                if st.get("state") in ("auto_limited", "done"):
+                    pct = cov_ch / book_ch * 100
+                else:
+                    pct = batch_pct * cov_ch / book_ch
+                prog_s = ""  # 进度列由叠加 Canvas 绘制（胶囊进度条 + 文字）
+                prog_payload = (
+                    pct,
+                    _T("{pct}% · {done}/{total} 章").format(
+                        pct=f"{pct:.0f}", done=cov_ch, total=book_ch),
+                )
+            else:
+                pct = batch_pct
+                prog_s = ""  # 进度列由叠加 Canvas 绘制（胶囊进度条 + 文字）
+                prog_payload = (pct, f"{pct:.0f}% · {d}/{t}")
         else:
             size0 = self.tts.tts_cache_size(bid)
             txt = _T("已缓存 {size}").format(size=self._format_bytes(size0)) if size0 else "-"
@@ -473,9 +514,21 @@ class DownloadMixin:
                 return False
             total = int(st.get("total", 0) or 0)
             done = int(st.get("done", 0) or 0)
-            return (total > 0 and done >= total
+            if not (total > 0 and done >= total
                     and st.get("state") in ("done", "paused")
-                    and not bool(st.get("auto_limited")))
+                    and not bool(st.get("auto_limited"))):
+                return False
+            cov_ch = int(st.get("chapters_covered") or 0)
+            if cov_ch > 0:
+                total_ch = 0
+                try:
+                    meta = self.storage.get_book(bid) if hasattr(self, "storage") else None
+                    total_ch = len((meta or {}).get("chapter_titles") or []) or int((meta or {}).get("chapter_count") or 0)
+                except Exception:
+                    total_ch = 0
+                if total_ch > 0 and cov_ch < total_ch:
+                    return False
+            return True
         except Exception:
             return False
     def _cache_mgr_update_ops_btn(self):
@@ -1104,23 +1157,57 @@ class DownloadMixin:
             st = None
         if st:
             state, done, total = st["state"], st["done"], st["total"]
+            try:
+                meta_t = (self.storage.get_book(self._cache_mgr_target_bid) or {}) if hasattr(self, "storage") else {}
+            except Exception:
+                meta_t = {}
+            cov_ch, book_ch = self._cache_book_chapter_counts(
+                self._cache_mgr_target_bid, meta_t, st)
+            partial_ch = cov_ch > 0 and book_ch > 0 and cov_ch < book_ch
             if state == "building" or total == 0:
                 self._cache_bar.configure(value=0)
                 self._cache_prog.configure(text=_T("正在准备缓存任务…"))
             else:
                 pct = done / total * 100
-                self._cache_bar.configure(value=pct)
+                if partial_ch:
+                    pct = pct * cov_ch / book_ch
                 if state == "caching":
-                    self._cache_prog.configure(text=_T("正在缓存 {done}/{total}（{pct}%）…").format(done=done, total=total, pct=f"{pct:.1f}"))
+                    self._cache_bar.configure(value=pct)
+                    if partial_ch:
+                        self._cache_prog.configure(
+                            text=_T("正在缓存本批 {done}/{total} 句（全书 {pct}%）…").format(
+                                done=done, total=total, pct=f"{pct:.0f}"))
+                    else:
+                        self._cache_prog.configure(text=_T("正在缓存 {done}/{total}（{pct}%）…").format(done=done, total=total, pct=f"{pct:.1f}"))
                 elif state == "paused":
-                    self._cache_prog.configure(text=_T("已暂停 {done}/{total}（{pct}%）").format(done=done, total=total, pct=f"{pct:.1f}"))
+                    self._cache_bar.configure(value=pct)
+                    if partial_ch:
+                        self._cache_prog.configure(
+                            text=_T("已暂停：本批 {done}/{total} 句（全书 {pct}%）").format(
+                                done=done, total=total, pct=f"{pct:.0f}"))
+                    else:
+                        self._cache_prog.configure(text=_T("已暂停 {done}/{total}（{pct}%）").format(done=done, total=total, pct=f"{pct:.1f}"))
                 elif state == "done":
-                    self._cache_prog.configure(text=_T("全部完成：共 {done}/{total} 句").format(done=done, total=total))
+                    if partial_ch:
+                        self._cache_bar.configure(value=cov_ch / book_ch * 100)
+                        self._cache_prog.configure(
+                            text=_T("已缓存 {done}/{total} 章").format(done=cov_ch, total=book_ch))
+                    else:
+                        self._cache_bar.configure(value=pct)
+                        self._cache_prog.configure(text=_T("全部完成：共 {done}/{total} 句").format(done=done, total=total))
                 elif state == "auto_limited":
-                    self._cache_prog.configure(text=_T("自动缓存完成 {done}/{total} 句").format(done=done, total=total))
+                    if partial_ch:
+                        self._cache_bar.configure(value=cov_ch / book_ch * 100)
+                        self._cache_prog.configure(
+                            text=_T("自动缓存完成 {done}/{total} 章").format(done=cov_ch, total=book_ch))
+                    else:
+                        self._cache_bar.configure(value=pct)
+                        self._cache_prog.configure(text=_T("自动缓存完成 {done}/{total} 句").format(done=done, total=total))
                 elif state == "cancelled":
+                    self._cache_bar.configure(value=pct)
                     self._cache_prog.configure(text=_T(_T("已取消")))
                 else:
+                    self._cache_bar.configure(value=pct)
                     self._cache_prog.configure(text=_T("已就绪（现有 {done}/{total} 句，可续传）").format(done=done, total=total))
             disk = self.tts.book_cache_disk_used(self._cache_mgr_target_bid)
             self._cache_disk.configure(text=_T("缓存已占容量：{mb} MB").format(mb=f"{disk / 1048576:.1f}"))

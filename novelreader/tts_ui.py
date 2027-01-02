@@ -298,8 +298,22 @@ class TtsMixin:
             self.book_cache_label.configure(text="")
             return
         state, done, total = st["state"], st["done"], st["total"]
+        cov_ch = 0
+        try:
+            cov_ch = int(st.get("chapters_covered") or 0)
+        except Exception:
+            cov_ch = 0
+        book_ch = 0
+        try:
+            book_obj = getattr(self, "book", None)
+            if book_obj is not None and getattr(book_obj, "chapters", None):
+                book_ch = len(book_obj.chapters)
+        except Exception:
+            book_ch = 0
+        partial_ch = cov_ch > 0 and book_ch > 0 and cov_ch < book_ch
+        pct_scale = (cov_ch / book_ch) if partial_ch else 1.0
         if state == "caching":
-            pct = (done / total * 100) if total else 0
+            pct = (done / total * 100 * pct_scale) if total else 0
             self.tts_cache_btn.configure(text=_T("缓存中 {pct}%").format(pct=f"{pct:.0f}"))
             self.book_cache_label.configure(
                 text=_T("整本缓存 {done}/{total}（点击暂停）").format(done=done, total=total),
@@ -307,7 +321,7 @@ class TtsMixin:
                 font=("微软雅黑", 9),
             )
         elif state == "paused":
-            pct = (done / total * 100) if total else 0
+            pct = (done / total * 100 * pct_scale) if total else 0
             self.tts_cache_btn.configure(text=_T("已暂停 {pct}%").format(pct=f"{pct:.0f}"))
             # 暂停：醒目加粗 + 高对比色提示
             self.book_cache_label.configure(
@@ -328,8 +342,12 @@ class TtsMixin:
         elif state == "auto_limited":
             # 点播放自动触发的限章批次：完成即停，不冒充整本缓存完成、不弹零延迟提示
             self.tts_cache_btn.configure(text=_T("整本缓存"))
+            if partial_ch:
+                label_txt = _T("自动缓存完成 {done}/{total} 章").format(done=cov_ch, total=book_ch)
+            else:
+                label_txt = _T("自动缓存完成 {done}/{total} 句").format(done=done, total=total)
             self.book_cache_label.configure(
-                text=_T("自动缓存完成 {done}/{total} 句").format(done=done, total=total),
+                text=label_txt,
                 fg="#ffc857",
                 font=("微软雅黑", 9),
             )
