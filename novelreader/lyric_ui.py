@@ -19,6 +19,8 @@ from .winpos import fit as _fit_geometry, current as _cur_geometry, apply as _ap
 from .winpos import monitor_work_area as _monitor_work_area
 from . import dpi as _dpi
 from .constants import _PREFERRED_FONTS
+from .skin import (resolve_palette, style_window_titlebar, make_skin_scrollbar,
+                   RoundButton, RoundedEntry)
 
 MIN_W, MIN_H = 1000, 200
 EDGE = 7  # 边缘拉伸热区宽度
@@ -160,6 +162,7 @@ class LyricWindow:
         self._font_size = int(self.settings.get("lyric_font_size", 26))
         self._font_family = (str(self.settings.get("lyric_font_family") or "").strip()
                              or DEFAULT_FONT_FAMILY)
+        self._font_bold = bool(self.settings.get("lyric_font_bold", True))
         self._cur_text = ""
         self._drag_off = None
         self._resize_off = None
@@ -305,7 +308,8 @@ class LyricWindow:
 
         # 当前句（主文字：描边 + 自动换行，占满显示区）
         self.text_cv = _TextCanvas(self.frame, self.BG, self.FG, self.OUTLINE,
-                                   (self._font_family, self._font_size, "bold"))
+                                   (self._font_family, self._font_size,
+                                    "bold" if self._font_bold else "normal"))
         self.text_cv.pack(fill="both", expand=True, padx=14, pady=(2, 0))
         self.text_cv.bind("<Configure>", lambda e: self.text_cv.refit())
 
@@ -509,13 +513,16 @@ class LyricWindow:
             m.grab_release()
 
     def _font_spec(self, extra=0):
-        return (self._font_family, self._font_size + int(extra), "bold")
+        return (self._font_family, self._font_size + int(extra),
+                "bold" if self._font_bold else "normal")
 
     def _apply_font(self):
         self.text_cv.set_font(self._font_spec(10 if self._fullscreen else 0))
 
-    def _set_font_family(self, family):
+    def _set_font_family(self, family, bold=None):
         self._font_family = (str(family or "").strip() or DEFAULT_FONT_FAMILY)
+        if bold is not None:
+            self._font_bold = bool(bold)
         self._apply_font()
         self._save_all()
 
@@ -554,10 +561,13 @@ class LyricWindow:
             except Exception:
                 pass
             self._font_dlg = None
-        dlg = tk.Toplevel(self.win)
+        # 字体弹窗使用当前界面主题，并挂在主 root 下参与全局换肤
+        # （字幕窗 lyric.win 在皮肤引擎排除列表里，挂在它下面会漏掉标题栏/圆角按钮/滚动条）。
+        _, c = resolve_palette(self.settings.get("ui_theme"))
+        dlg = tk.Toplevel(self.root)
         self._font_dlg = dlg
         dlg.title(_T("字幕字体"))
-        dlg.configure(bg=self.BG)
+        dlg.configure(bg=c["bg"])
         dlg.transient(self.win)
         try:
             dlg.attributes("-topmost", True)
@@ -565,37 +575,39 @@ class LyricWindow:
             pass
         dlg.resizable(True, True)
         P = lambda v: _dpi.px(dlg, v)
-        outer = tk.Frame(dlg, bg=self.BG, padx=P(14), pady=P(12))
+        outer = tk.Frame(dlg, bg=c["bg"], padx=P(14), pady=P(12))
         outer.pack(fill="both", expand=True)
 
-        selected = {"family": self._font_family}
+        selected = {"family": self._font_family, "bold": bool(self._font_bold)}
         all_fonts = self._font_families()
         if self._font_family not in all_fonts:
             all_fonts.insert(0, self._font_family)
 
         # 底部操作栏先 pack（坑 89：防止高度不足时按钮被挤出）
-        ops = tk.Frame(outer, bg=self.BG)
+        ops = tk.Frame(outer, bg=c["bg"])
         ops.pack(side="bottom", fill="x", pady=(P(10), 0))
 
         def _btn(parent, text, cmd, primary=False):
-            return tk.Button(parent, text=text, command=cmd, relief="flat", bd=0,
-                             bg=self.ACCENT if primary else "#182246",
-                             fg="#ffffff" if primary else self.FG,
-                             activebackground="#2f7ae5" if primary else "#22305e",
-                             activeforeground="#ffffff",
-                             font=("微软雅黑", 10), padx=P(14), pady=P(5),
-                             cursor="hand2", highlightthickness=0)
+            b = RoundButton(parent, text=text, command=cmd,
+                            kind="primary" if primary else "normal",
+                            font=("微软雅黑", 10), padx=16, height=32, min_width=84)
+            try:
+                b.apply_palette(c)
+            except Exception:
+                pass
+            return b
 
-        preview_wrap = tk.Frame(outer, bg="#0e1630",
-                                highlightbackground=self.EDGE_N, highlightthickness=1)
+        preview_wrap = tk.Frame(outer, bg=c["card"],
+                                highlightbackground=c["border"], highlightthickness=1)
         preview_wrap.pack(side="bottom", fill="x", pady=(P(8), 0))
         sample = (self._cur_text or "").strip().replace("\n", " ")
         if len(sample) > 18:
             sample = sample[:18] + "…"
         sample = sample or "字幕字体预览 Aa 123"
-        preview_lbl = tk.Label(preview_wrap, text=sample, bg="#0e1630", fg=self.FG,
+        preview_lbl = tk.Label(preview_wrap, text=sample, bg=c["card"], fg=c["fg"],
                                justify="center", anchor="center",
-                               font=(selected["family"], min(self._font_size, 18), "bold"))
+                               font=(selected["family"], min(self._font_size, 18),
+                                     "bold" if selected["bold"] else "normal"))
         preview_lbl.pack(fill="x", padx=P(8), pady=P(8))
 
         def _fit_preview(e=None):
@@ -606,30 +618,38 @@ class LyricWindow:
                 pass
         preview_wrap.bind("<Configure>", _fit_preview)
 
-        cur_lbl = tk.Label(outer, text="", bg=self.BG, fg=self.FG_SUB, anchor="w",
+        cur_row = tk.Frame(outer, bg=c["bg"])
+        cur_row.pack(fill="x", pady=(0, P(6)))
+        cur_lbl = tk.Label(cur_row, text="", bg=c["bg"], fg=c["muted"], anchor="w",
                            font=("微软雅黑", 9))
-        cur_lbl.pack(fill="x", pady=(0, P(6)))
+        cur_lbl.pack(side="left")
+        bold_var = tk.BooleanVar(value=bool(self._font_bold))
+        bold_chk = tk.Checkbutton(
+            cur_row, text=_T("粗体"), variable=bold_var,
+            font=("微软雅黑", 9), bg=c["bg"], fg=c["fg"],
+            activebackground=c["bg"], activeforeground=c["title"],
+            selectcolor=c["field"], highlightthickness=0, bd=0, cursor="hand2",
+        )
+        bold_chk.pack(side="right")
 
-        search_row = tk.Frame(outer, bg=self.BG)
+        search_row = tk.Frame(outer, bg=c["bg"])
         search_row.pack(fill="x", pady=(0, P(6)))
-        tk.Label(search_row, text=_T("搜索字体"), bg=self.BG, fg=self.FG_SUB,
+        tk.Label(search_row, text=_T("搜索字体"), bg=c["bg"], fg=c["muted"],
                  font=("微软雅黑", 9)).pack(side="left", padx=(0, P(6)))
         search_var = tk.StringVar()
-        search_ent = tk.Entry(search_row, textvariable=search_var, bg="#121a33", fg=self.FG,
-                              insertbackground=self.FG, relief="flat",
-                              highlightthickness=1, highlightbackground=self.EDGE_N,
-                              highlightcolor=self.ACCENT, font=("微软雅黑", 10))
-        search_ent.pack(side="left", fill="x", expand=True, ipady=P(3))
+        search_ent = RoundedEntry(search_row, textvariable=search_var, palette=c,
+                                  height=34, radius=8, font=("微软雅黑", 10))
+        search_ent.pack(side="left", fill="x", expand=True)
 
-        list_wrap = tk.Frame(outer, bg=self.BG)
+        list_wrap = tk.Frame(outer, bg=c["bg"])
         list_wrap.pack(fill="both", expand=True)
-        lb = tk.Listbox(list_wrap, bg="#0e1630", fg=self.FG, selectbackground=self.ACCENT,
-                        selectforeground="#ffffff", activestyle="none", exportselection=False,
-                        highlightthickness=1, highlightbackground=self.EDGE_N,
-                        relief="flat", font=("微软雅黑", 10), height=8)
-        sb = tk.Scrollbar(list_wrap, orient="vertical", command=lb.yview,
-                          bg="#182246", troughcolor="#0e1630", activebackground=self.ACCENT,
-                          highlightthickness=0, bd=0)
+        lb = tk.Listbox(list_wrap, bg=c["field"], fg=c["fg"],
+                        selectbackground=c["selected"], selectforeground=c["title"],
+                        activestyle="none", exportselection=False,
+                        highlightthickness=1, highlightbackground=c["border"],
+                        highlightcolor=c["accent"], relief="flat",
+                        font=("微软雅黑", 10), height=8)
+        sb = make_skin_scrollbar(list_wrap, command=lb.yview, orient="vertical")
         lb.configure(yscrollcommand=sb.set)
         sb.pack(side="right", fill="y")
         lb.pack(side="left", fill="both", expand=True)
@@ -637,7 +657,13 @@ class LyricWindow:
         def _update_preview():
             fam = selected["family"] or DEFAULT_FONT_FAMILY
             cur_lbl.configure(text=_T("当前字体：") + fam)
-            preview_lbl.configure(font=(fam, min(self._font_size, 18), "bold"))
+            weight = "bold" if selected["bold"] else "normal"
+            preview_lbl.configure(font=(fam, min(self._font_size, 18), weight))
+            bold_var.set(bool(selected["bold"]))
+
+        def _on_bold_toggle():
+            selected["bold"] = bool(bold_var.get())
+            _update_preview()
 
         def _refresh_list(keep=None):
             q = search_var.get().strip().lower()
@@ -676,11 +702,11 @@ class LyricWindow:
 
         def _confirm():
             fam = selected["family"] or self._font_family
-            self._set_font_family(fam)
+            self._set_font_family(fam, bool(selected["bold"]))
             _close()
 
         def _reset_default():
-            self._set_font_family(DEFAULT_FONT_FAMILY)
+            self._set_font_family(DEFAULT_FONT_FAMILY, True)
             _close()
 
         _btn(ops, _T("恢复默认"), _reset_default).pack(side="left")
@@ -688,8 +714,9 @@ class LyricWindow:
         _btn(ops, _T("取消"), _close).pack(side="right", padx=(0, P(6)))
 
         lb.bind("<<ListboxSelect>>", _on_select)
+        bold_chk.configure(command=_on_bold_toggle)
         lb.bind("<Double-Button-1>", lambda e: _confirm())
-        search_ent.bind("<Return>", lambda e: _confirm())
+        search_ent.entry.bind("<Return>", lambda e: _confirm())
         search_var.trace_add("write", lambda *a: _refresh_list())
         dlg.protocol("WM_DELETE_WINDOW", _close)
         _refresh_list(keep=self._font_family)
@@ -698,10 +725,14 @@ class LyricWindow:
         _dpi.minsize(dlg, 380, 420)
         _dpi.fit_window(dlg, 440, 480, center=True)
         try:
+            style_window_titlebar(dlg, c)
+        except Exception:
+            pass
+        try:
             dlg.grab_set()
         except Exception:
             pass
-        search_ent.focus_set()
+        search_ent.focus_entry()
 
     def _on_wheel(self, e):
         if self._locked:
@@ -1068,6 +1099,7 @@ class LyricWindow:
                     vals["lyric_geometry"] = geo
             vals["lyric_font_size"] = self._font_size
             vals["lyric_font_family"] = self._font_family
+            vals["lyric_font_bold"] = bool(self._font_bold)
             vals["lyric_on_top"] = bool(self._on_top)
             vals["lyric_locked"] = bool(self._locked)
             vals["lyric_transparent"] = bool(self._transparent)

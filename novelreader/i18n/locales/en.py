@@ -232,6 +232,7 @@ MESSAGES = {
     '当前字体：': 'Current font: ',
     '搜索字体': 'Search fonts',
     '恢复默认': 'Reset to default',
+    '粗体': 'Bold',
     '字号': 'Size',
     '字号减小': 'Font -',
     '字号增大': 'Font +',

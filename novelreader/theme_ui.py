@@ -52,6 +52,12 @@ class ThemeMixin:
         self.settings["font_family"] = self.font_cb.get()
         self._apply_font()
         self.storage.set_setting("font_family", self.settings["font_family"])
+    def _on_font_bold_toggle(self):
+        """正文粗体开关：即时生效并落盘。"""
+        val = bool(self.font_bold_var.get())
+        self.settings["font_bold"] = val
+        self._apply_font()
+        self.storage.set_setting("font_bold", val)
     def _change_font_size(self, delta):
         size = int(self.settings.get("font_size", 17)) + delta
         size = max(10, min(48, size))

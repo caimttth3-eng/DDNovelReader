@@ -985,8 +985,16 @@ class NovelReaderBase:
         _vsep(row2)
         _lbl(row2, "字体")
         self.font_cb = ttk.Combobox(row2, state="readonly", width=14)
-        self.font_cb.pack(side="left", padx=(2, 8))
+        self.font_cb.pack(side="left", padx=(2, 4))
         self.font_cb.bind("<<ComboboxSelected>>", self._on_font_change)
+        self.font_bold_var = tk.BooleanVar(value=bool(self.settings.get("font_bold", False)))
+        self.font_bold_chk = tk.Checkbutton(
+            row2, text=_T("粗体"), variable=self.font_bold_var,
+            command=self._on_font_bold_toggle, font=("微软雅黑", 9),
+            bg=panel, fg=c["fg"], activebackground=panel, activeforeground=c["fg"],
+            selectcolor=c["field"], highlightthickness=0, bd=0,
+        )
+        self.font_bold_chk.pack(side="left", padx=(0, 8))
 
         _lbl(row2, "字号")
         RoundButton(row2, text="－", min_width=36, height=btn_h, padx=6,
@@ -1161,6 +1169,10 @@ class NovelReaderBase:
             fam = "微软雅黑" if "微软雅黑" in self.font_cb["values"] else self.font_cb["values"][0]
         self.font_cb.set(fam)
         self.settings["font_family"] = fam
+        try:
+            self.font_bold_var.set(bool(self.settings.get("font_bold", False)))
+        except Exception:
+            pass
         self.size_label.configure(text=str(self.settings.get("font_size", 17)))
         self.spacing_label.configure(text=f"{self.settings.get('line_spacing', 1.5):.1f}")
         theme = self.settings.get("theme", "夜间")
@@ -1463,7 +1475,8 @@ class NovelReaderBase:
         size = int(self.settings.get("font_size", 17))
         ls = float(self.settings.get("line_spacing", 1.5))
         indent = round(size * 2.0) if self.settings.get("first_line_indent", True) else 0
-        self.text.configure(font=(fam, size))
+        weight = "bold" if bool(self.settings.get("font_bold", False)) else "normal"
+        self.text.configure(font=(fam, size, weight))
         self.text.tag_configure(
             "body",
             spacing1=0,

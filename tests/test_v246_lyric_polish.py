@@ -19,6 +19,7 @@ from tkinter import ttk
 from types import SimpleNamespace
 
 from novelreader.lyric_ui import DEFAULT_FONT_FAMILY, LyricWindow
+from novelreader.skin import RoundButton
 from novelreader.storage import DEFAULT_SETTINGS
 
 FAIL = []
@@ -261,7 +262,7 @@ def main():
             lb.selection_set(idx)
             lb.event_generate("<<ListboxSelect>>")
             root.update()
-            ok_btns = _find(dlg, tk.Button, _T("确定"))
+            ok_btns = _find(dlg, (tk.Button, RoundButton), _T("确定"))
             check("含确定按钮", len(ok_btns) == 1)
             if ok_btns:
                 ok_btns[0].invoke()
@@ -276,7 +277,7 @@ def main():
         cur_fam = w4._font_family
         w4._open_font_dialog()
         root.update()
-        cancel_btns = _find(w4._font_dlg, tk.Button, _T("取消"))
+        cancel_btns = _find(w4._font_dlg, (tk.Button, RoundButton), _T("取消"))
         check("含取消按钮", len(cancel_btns) == 1)
         if cancel_btns:
             cancel_btns[0].invoke()
@@ -285,7 +286,7 @@ def main():
         # 恢复默认
         w4._open_font_dialog()
         root.update()
-        reset_btns = _find(w4._font_dlg, tk.Button, _T("恢复默认"))
+        reset_btns = _find(w4._font_dlg, (tk.Button, RoundButton), _T("恢复默认"))
         check("含恢复默认按钮", len(reset_btns) == 1)
         if reset_btns:
             reset_btns[0].invoke()

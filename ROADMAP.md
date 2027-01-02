@@ -16,6 +16,10 @@
 - [x] **字幕自定义字体**：工具栏新增「字体」文字按钮，暗色字体弹窗支持搜索、列表选择、实时预览、恢复默认（微软雅黑）、确定/取消；字体与字号、全屏切换相互保留并落盘到 `lyric_font_family`
 - [x] **回归**：新增 `tests/test_v246_lyric_polish.py`（44 项）全 PASS；同步五语言词条、`DEFAULT_SETTINGS`、README/version_info/ROADMAP
 - [x] **指南归档**：坑 99 记录桌面字幕透明锁定后工具栏残留空白/竖线及逐按钮重排破坏顺序问题
+- [x] **字体粗体选项**：主阅读工具栏「排版」行字体下拉后新增「粗体」复选框（默认常规，切换即时改正文 `font_bold` 并落盘，章节标题保持加粗）；桌面字幕字体弹窗新增「粗体」复选框（默认加粗，实时预览、确定/恢复默认同步字重，落盘 `lyric_font_bold`）；五语言补「粗体」词条
+- [x] **回归**：新增 `tests/test_v246_font_bold.py`（26 项）全 PASS；同步五语言词条、`DEFAULT_SETTINGS`、README/version_info/ROADMAP
+- [x] **字体弹窗主题适配**：字幕字体弹窗改用当前界面主题调色板（`resolve_palette`），挂到主 root 下参与全局皮肤监听，标题栏 DWM 染色、圆角 `RoundButton`/`RoundedEntry`、ttk 主题滚动条；打开期间切换主题也同步刷新
+- [x] **回归**：新增 `tests/test_v246_font_dialog_theme.py`（21 项，浅色/深色主题 + 运行中切换）全 PASS
 
 ### v2.4.5（2026-12-30 归档）：功能开关子菜单 + 图标补全 + 书架默认列表
 
